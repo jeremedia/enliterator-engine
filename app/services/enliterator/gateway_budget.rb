@@ -11,17 +11,17 @@ module Enliterator
   # A spent budget is not a fault in the record and not a transient blip. It is
   # a BLOCK on the whole key, and it ends on a calendar, not on a retry:
   #
-  # * `exhausted?(error)` names it. `Bedrock.unavailable?` counts it, so the
-  #   visit is recorded `deferred` (no per-record backoff) and the heartbeat
-  #   defers instead of aborting or counting failures.
-  # * `blocked?` is the circuit: while the newest budget refusal is younger than
-  #   PROBE_INTERVAL and nothing has succeeded since, `Heartbeat.open!` refuses
-  #   to open a beat (`Heartbeat::Blocked`). After PROBE_INTERVAL one beat is
-  #   allowed through as the probe; if it is refused too, the circuit shuts again.
-  #   So a spent key costs a handful of calls per probe, not hundreds a day.
-  # * `announce!` fires the host's `on_gateway_blocked` hook ONCE per opening
-  #   (no budget refusal in the previous OPENING_WINDOW), so the alert is a
-  #   signal, not a stream.
+  # * `exhausted?(error)` names it. `Bedrock.unavailable?` counts it, so a visit
+  #   is recorded `deferred` (no per-record backoff) and the heartbeat defers.
+  # * The circuit lives at the ADAPTER SEAM (`Guard`, wrapped around the gateway
+  #   LLM client and the gateway-pointed embedder). A refusal from ANY phase goes
+  #   through `note_refusal!`: it sets a Rails.cache marker whose TTL is
+  #   PROBE_INTERVAL and announces once per burst. While the marker is set the
+  #   Guard refuses locally (no network) and `Heartbeat.open!` raises Blocked.
+  #   When the marker lapses ONE call goes out as the probe.
+  # * `clear!` closes the circuit by hand (a forced beat, the rake task) once the
+  #   budget has been raised or has reset; `retry_at` says when the next probe is.
+  # * A host with no real cache falls back to a visit-based circuit.
   module GatewayBudget
     module_function
 
@@ -72,6 +72,26 @@ module Enliterator
       !!cache&.exist?(MARK_KEY)
     rescue StandardError
       false
+    end
+
+    # Close the circuit by hand (budget raised or reset): the next call is the probe.
+    def clear!
+      cache&.delete(MARK_KEY)
+      cache&.delete(ANNOUNCE_KEY)
+      true
+    end
+
+    # Human words for "when": the marker's own time plus the probe interval.
+    def retry_at
+      stamp = cache&.read(MARK_KEY)
+      stamp ? (Time.iso8601(stamp.to_s) + PROBE_INTERVAL) : nil
+    rescue StandardError
+      nil
+    end
+
+    def when_clause
+      t = retry_at
+      t ? "next probe after #{t.utc.strftime('%Y-%m-%d %H:%MZ')}" : "next probe within #{PROBE_INTERVAL.inspect}"
     end
 
     # True while the circuit is open: the cache marker is set, OR a visit-based
@@ -133,7 +153,7 @@ module Enliterator
         define_method(m) do |*args, **kw, &blk|
           if Enliterator::GatewayBudget.blocked?
             raise Enliterator::GatewayBudget::Blocked,
-                  "litellm.BudgetExceededError: gateway budget exhausted (circuit open, call not sent)"
+                  "litellm.BudgetExceededError: gateway budget exhausted (circuit open, call not sent; #{Enliterator::GatewayBudget.when_clause}; clear: rake enliterator:gateway_budget:clear)"
           end
           begin
             @target.public_send(m, *args, **kw, &blk)

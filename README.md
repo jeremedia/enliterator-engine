@@ -1015,3 +1015,12 @@ no OpenAI, no network.
 
 Available as open source under the terms of the
 [MIT License](https://opensource.org/licenses/MIT).
+
+## When the gateway key's budget is spent (v0.90.2)
+
+A spent budget (the proxy's `422 BudgetExceededError`) opens a circuit at the adapter
+seam: calls are refused locally for `GatewayBudget::PROBE_INTERVAL` (6 h, a `Rails.cache`
+marker, so use a shared store such as solid_cache), then one call goes out as the probe.
+`config.on_gateway_blocked = ->(message) { ... }` is told once per burst. After the budget
+is raised or has reset, close the circuit by hand: `bin/rails enliterator:gateway_budget:clear`
+(or `FORCE=1 bin/rails enliterator:heartbeat`, whose forced beat is the probe).

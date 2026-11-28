@@ -102,9 +102,13 @@ module Enliterator
       mode = mode.to_s
       raise ArgumentError, "mode must be one of #{MODES.join('/')}" unless MODES.include?(mode)
 
-      if !force && Enliterator::GatewayBudget.blocked?
-        raise Blocked, "gateway budget exhausted (last refusal #{Enliterator::GatewayBudget.last_refusal&.created_at&.iso8601}); " \
-                       "next probe beat after #{Enliterator::GatewayBudget::PROBE_INTERVAL.inspect}"
+      if force
+        # A forced beat IS the probe: close the circuit so the Guard lets the calls
+        # through. If the key is still spent, the first refusal re-opens it.
+        Enliterator::GatewayBudget.clear!
+      elsif Enliterator::GatewayBudget.blocked?
+        raise Blocked, "gateway budget exhausted (#{Enliterator::GatewayBudget.when_clause}); " \
+                       "FORCE=1 or `rake enliterator:gateway_budget:clear` closes the circuit once the budget is raised"
       end
 
       transaction do

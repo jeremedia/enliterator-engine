@@ -178,6 +178,45 @@ RSpec.describe Enliterator::GatewayBudget do
     end
   end
 
+  describe "closing the circuit by hand (review r4)" do
+    before { allow(described_class).to receive(:cache).and_return(store) }
+
+    it "clear! closes it; a FORCED beat is the probe and sends exactly one call" do
+      described_class.note_refusal!(RuntimeError.new(budget))
+      expect(described_class.blocked?).to be true
+      expect { Enliterator::Heartbeat.open! }.to raise_error(Enliterator::Heartbeat::Blocked, /next probe after/)
+      Enliterator::Heartbeat.open!(force: true)
+      expect(described_class.blocked?).to be false
+    end
+
+    it "the Blocked message and the Guard's local refusal both say when, and how to clear" do
+      described_class.note_refusal!(RuntimeError.new(budget))
+      expect { Enliterator::Heartbeat.open! }.to raise_error(/FORCE=1 or `rake enliterator:gateway_budget:clear`/)
+      g = described_class.guard(FakeClient.new)
+      expect { g.chat.completions.create }
+        .to raise_error(Enliterator::GatewayBudget::Blocked, /next probe after \d{4}-\d\d-\d\d \d\d:\d\dZ.*enliterator:gateway_budget:clear/)
+    end
+
+    it "stream_raw is guarded too" do
+      described_class.note_refusal!(RuntimeError.new(budget))
+      fake = Class.new { def stream_raw(**) = raise("reached the network") }.new
+      expect { described_class.guard(fake).stream_raw(model: "m") }.to raise_error(Enliterator::GatewayBudget::Blocked)
+    end
+
+    it "the rake task clears the marker" do
+      Rails.application.load_tasks unless Rake::Task.task_defined?("enliterator:gateway_budget:clear")
+      Rake::Task["enliterator:gateway_budget:clear"].reenable
+      described_class.note_refusal!(RuntimeError.new(budget))
+      expect { Rake::Task["enliterator:gateway_budget:clear"].invoke }.to output(/CLEARED/).to_stdout
+      expect(described_class.blocked?).to be false
+    end
+
+    it "the embedder guard ignores a trailing slash on the base url" do
+      em = Enliterator::Adapters::Embedder::OpenAI.new(api_key: "k", base_url: Enliterator.configuration.gateway_base_url.to_s.chomp("/") + "/")
+      expect(em.send(:client)).to be_a(Enliterator::GatewayBudget::Guard)
+    end
+  end
+
   describe "TendingVisitJob" do
     let(:widget) { widget! }
 

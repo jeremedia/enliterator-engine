@@ -200,6 +200,14 @@ namespace :enliterator do
     end
   end
 
+  desc "Close the gateway-budget circuit by hand (after the key's budget is raised or has reset); the next call is the probe"
+  task "gateway_budget:clear" => :environment do
+    was = Enliterator::GatewayBudget.blocked?
+    Enliterator::GatewayBudget.clear!
+    puts(was ? "[enliterator] gateway budget circuit CLEARED; the next call is the probe" :
+               "[enliterator] gateway budget circuit was not open")
+  end
+
   # Usage:
   #   enliterator:pulse TARGETS="combustion-edge where-you-begin"   # explicit records
   #   enliterator:pulse STALE=1 CONTEXT=the-smaller-infinity        # refresh what drifted
