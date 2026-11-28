@@ -38,8 +38,11 @@ module Enliterator
 
     # The newest visit refused for budget, or nil.
     def last_refusal
+      refusals.where("created_at > ?", OPENING_WINDOW.ago).order(created_at: :desc).first
+    end
+
+    def refusals
       Enliterator::Visit.where(status: "deferred").where("error ~* ?", BUDGET_RX.source)
-                        .order(created_at: :desc).first
     end
 
     # True while the circuit is open: a budget refusal inside PROBE_INTERVAL with
@@ -50,12 +53,15 @@ module Enliterator
       !Enliterator::Visit.where(status: "succeeded").where("created_at > ?", refusal.created_at).exists?
     end
 
-    # Fire the host hook once per opening. Called from the visitor right after the
-    # refusing visit is stamped, so `prior` excludes it.
+    # Fire the host hook once per OPENING: the lowest-id refusal since the last
+    # success (or in the last OPENING_WINDOW, whichever is later). A refusal after
+    # a recovery therefore announces again; concurrent refusals announce once
+    # (only the lowest id sees no earlier one). Called from the visitor right
+    # after the refusing visit is stamped.
     def announce!(visit, error)
-      prior = Enliterator::Visit.where(status: "deferred").where("error ~* ?", BUDGET_RX.source)
-                                .where("created_at > ? AND id <> ?", OPENING_WINDOW.ago, visit.id).exists?
-      return if prior
+      since = [ OPENING_WINDOW.ago,
+                Enliterator::Visit.where(status: "succeeded").maximum(:created_at) ].compact.max
+      return if refusals.where("created_at > ? AND id < ?", since, visit.id).exists?
       msg = "[enliterator] gateway budget exhausted — #{error.message.to_s.truncate(200)}; " \
             "beats pause and probe every #{PROBE_INTERVAL.inspect}"
       Enliterator.logger&.error(msg)

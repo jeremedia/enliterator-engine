@@ -427,6 +427,19 @@ module Enliterator
           # The "deferred" tally is added LAZILY (only on a real deferral) so a
           # cycle with none is byte-identical, and a deferral never counts toward
           # total_failed — a transient outage cannot trip the abort below.
+          if Enliterator::GatewayBudget.exhausted?(e)
+            # v0.90.2: a spent key refuses EVERY item, so stop at the first. Without
+            # this a deferral (which never counts toward EARLY_FAILURE_LIMIT) let
+            # one probe beat spend a refusal on the whole plan.
+            counts[item.reason]["deferred"] = counts[item.reason].fetch("deferred", 0) + 1
+            left = plan.items.size - i - 1
+            run_warnings << "gateway budget exhausted — stopped at item #{i + 1}; #{left} more left " \
+                            "for a later beat (beats pause, then probe every " \
+                            "#{Enliterator::GatewayBudget::PROBE_INTERVAL.inspect})"
+            log(run_warnings.last)
+            bedrock_deferred = 0
+            break
+          end
           if Enliterator::Adapters::LLM::Bedrock.unavailable?(e)
             counts[item.reason]["deferred"] = counts[item.reason].fetch("deferred", 0) + 1
             bedrock_deferred += 1

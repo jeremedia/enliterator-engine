@@ -57,7 +57,7 @@ module Enliterator
       end
       flash[:notice] = notice
       redirect_to heartbeat_path
-    rescue Enliterator::Heartbeat::Overlap => e
+    rescue Enliterator::Heartbeat::Overlap, Enliterator::Heartbeat::Blocked => e
       flash[:alert] = e.message
       redirect_to heartbeat_path
     end

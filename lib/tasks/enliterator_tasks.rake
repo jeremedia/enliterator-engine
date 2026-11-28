@@ -195,7 +195,8 @@ namespace :enliterator do
     rescue Enliterator::Heartbeat::Blocked => e
       # A paused key is a known state, not a crash: log loud, exit 0 so the timer
       # unit stays green and the next beat probes on schedule.
-      log.call("BLOCKED: #{e.message}")
+      msg = "[enliterator:heartbeat] BLOCKED: #{e.message}"
+      logger ? logger.warn(msg) : warn(msg)
     end
   end
 

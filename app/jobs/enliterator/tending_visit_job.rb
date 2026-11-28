@@ -19,6 +19,12 @@ module Enliterator
     discard_on ActiveJob::DeserializationError
 
     def perform(tendable, facet, context = nil, heartbeat_id: nil, reason: nil)
+      # v0.90.2: once any job has been refused for budget, the rest of the beat's
+      # queue must not each spend a refused call proving it again.
+      if Enliterator::GatewayBudget.blocked?
+        Enliterator.logger&.warn("[enliterator] #{tendable.class}/#{tendable.id} #{facet} skipped — gateway budget exhausted")
+        return
+      end
       heartbeat = heartbeat_id && Enliterator::Heartbeat.find_by(id: heartbeat_id)
       tendable.tend!(facet: facet, context: context, heartbeat: heartbeat, reason: reason)
     rescue StandardError => e

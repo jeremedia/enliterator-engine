@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
+require "rake"
 
 # v0.90.2 — a spent gateway budget is a BLOCK on the key, not a fault in a record.
 RSpec.describe Enliterator::GatewayBudget do
@@ -101,6 +102,100 @@ RSpec.describe Enliterator::GatewayBudget do
       expect(calls.size).to eq(1)
     ensure
       Enliterator.configuration.on_gateway_blocked = nil
+    end
+  end
+
+  describe "announce! across openings" do
+    let(:calls) { [] }
+    before { Enliterator.configuration.on_gateway_blocked = ->(m) { calls << m } }
+    after  { Enliterator.configuration.on_gateway_blocked = nil }
+
+    it "a second refusal inside the window is the same opening (kills a shrunk OPENING_WINDOW)" do
+      visit!("deferred", error: budget, at: 2.hours.ago)
+      v = visit!("deferred", error: budget)
+      described_class.announce!(v, RuntimeError.new(budget))
+      expect(calls).to be_empty
+    end
+
+    it "a refusal after a recovery is a new opening and announces again" do
+      visit!("deferred", error: budget, at: 3.hours.ago)
+      visit!("succeeded", at: 2.hours.ago)
+      v = visit!("deferred", error: budget)
+      described_class.announce!(v, RuntimeError.new(budget))
+      expect(calls.size).to eq(1)
+    end
+
+    it "a refusal older than the window does not suppress a new announcement" do
+      visit!("deferred", error: budget, at: (described_class::OPENING_WINDOW + 1.hour).ago)
+      v = visit!("deferred", error: budget)
+      described_class.announce!(v, RuntimeError.new(budget))
+      expect(calls.size).to eq(1)
+    end
+  end
+
+  describe "TendingVisitJob" do
+    let(:widget) { widget! }
+
+    it "swallows a budget refusal instead of retrying it" do
+      allow(widget).to receive(:tend!).and_raise(RuntimeError, budget)
+      expect { Enliterator::TendingVisitJob.new.perform(widget, "f") }.not_to raise_error
+    end
+
+    it "still raises any other error (so retry_on keeps working)" do
+      allow(widget).to receive(:tend!).and_raise(RuntimeError, "boom")
+      expect { Enliterator::TendingVisitJob.new.perform(widget, "f") }.to raise_error("boom")
+    end
+
+    it "makes no LLM call at all while the circuit is open" do
+      visit!("deferred", error: budget)
+      expect(widget).not_to receive(:tend!)
+      Enliterator::TendingVisitJob.new.perform(widget, "f")
+    end
+  end
+
+  describe "rake enliterator:heartbeat while blocked" do
+    before do
+      Rails.application.load_tasks unless Rake::Task.task_defined?("enliterator:heartbeat")
+      Rake::Task["enliterator:heartbeat"].reenable
+    end
+
+    it "logs and returns (exit 0) instead of aborting, and opens no row" do
+      visit!("deferred", error: budget)
+      expect { Rake::Task["enliterator:heartbeat"].invoke }
+        .not_to raise_error
+      expect(Enliterator::Heartbeat.count).to eq(0)
+    end
+  end
+
+  describe "a probe beat with the budget still spent" do
+    class BudgetStubLLM
+      attr_reader :calls
+      def initialize = @calls = 0
+      def model_id = "m"
+      def tend(**) = (@calls += 1; raise "litellm.BudgetExceededError: Budget has been exceeded!")
+    end
+
+    it "makes exactly ONE gateway call however many items are pending (sync)" do
+      llm = BudgetStubLLM.new
+      Enliterator.configure do |c|
+        c.tending_facets = []
+        c.staffing = Enliterator::Staffing::Policy.new do
+          context "b" do
+            facet :f, tier: "cheap", terms: { t: "T" }
+          end
+          ladder [ "cheap" ]
+          verify_floor "cheap"
+        end
+      end
+      allow(Enliterator).to receive(:llm).and_call_original
+      allow(Enliterator).to receive(:llm).with(tier: "cheap").and_return(llm)
+      8.times { widget! }
+
+      row = Enliterator::Heartbeat.beat!(budget: 1_000_000, skip_consider: true)
+
+      expect(llm.calls).to eq(1)
+      expect(row.warnings.join).to match(/gateway budget exhausted/)
+      expect(described_class.blocked?).to be true
     end
   end
 end
