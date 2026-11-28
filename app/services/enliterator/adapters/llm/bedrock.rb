@@ -55,7 +55,8 @@ module Enliterator
         # as opposed to a real fault. The heartbeat's defer gate.
         def self.unavailable?(error)
           return false if error.nil?
-          auth_lapsed?(error) || "#{error.class}: #{error.message}".match?(TRANSIENT_RX)
+          auth_lapsed?(error) || "#{error.class}: #{error.message}".match?(TRANSIENT_RX) ||
+            Enliterator::GatewayBudget.exhausted?(error)
         rescue StandardError
           false
         end

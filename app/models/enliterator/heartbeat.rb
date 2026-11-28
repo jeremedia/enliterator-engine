@@ -23,6 +23,11 @@ module Enliterator
     # the instrument exists to prevent. Pass force: true to override.
     class Overlap < StandardError; end
 
+    # v0.90.2: the gateway key's budget is spent and the last refusal is younger
+    # than GatewayBudget::PROBE_INTERVAL. No cycle opens (no row, no plan, no
+    # calls); the rake task logs it and exits clean. FORCE=1 overrides.
+    class Blocked < StandardError; end
+
     # v0.23: raised inside a cycle's own loops when its row has been reaped
     # by another process — the zombie case: a gracefully-draining old server
     # process whose thread keeps tending after a reaper declared it dead.
@@ -96,6 +101,11 @@ module Enliterator
     def self.open!(mode: :sync, budget: nil, force: false, plan: nil)
       mode = mode.to_s
       raise ArgumentError, "mode must be one of #{MODES.join('/')}" unless MODES.include?(mode)
+
+      if !force && Enliterator::GatewayBudget.blocked?
+        raise Blocked, "gateway budget exhausted (last refusal #{Enliterator::GatewayBudget.last_refusal&.created_at&.iso8601}); " \
+                       "next probe beat after #{Enliterator::GatewayBudget::PROBE_INTERVAL.inspect}"
+      end
 
       transaction do
         connection.execute("SELECT pg_advisory_xact_lock(hashtext('enliterator_heartbeat'))")

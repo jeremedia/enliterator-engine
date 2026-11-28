@@ -21,6 +21,11 @@ module Enliterator
     def perform(tendable, facet, context = nil, heartbeat_id: nil, reason: nil)
       heartbeat = heartbeat_id && Enliterator::Heartbeat.find_by(id: heartbeat_id)
       tendable.tend!(facet: facet, context: context, heartbeat: heartbeat, reason: reason)
+    rescue StandardError => e
+      # v0.90.2: a spent gateway budget is not transient — retrying 3x only
+      # triples the refused calls. The visit is already stamped `deferred`.
+      raise unless Enliterator::GatewayBudget.exhausted?(e)
+      Enliterator.logger&.warn("[enliterator] #{tendable.class}/#{tendable.id} #{facet} not tended — gateway budget exhausted")
     end
   end
 end

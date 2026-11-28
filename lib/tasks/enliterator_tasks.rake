@@ -192,6 +192,10 @@ namespace :enliterator do
       row.warnings.each { |w| log.call("   ⚠ #{w}") }
     rescue Enliterator::Heartbeat::Overlap => e
       abort "[enliterator:heartbeat] REFUSED: #{e.message}"
+    rescue Enliterator::Heartbeat::Blocked => e
+      # A paused key is a known state, not a crash: log loud, exit 0 so the timer
+      # unit stays green and the next beat probes on schedule.
+      log.call("BLOCKED: #{e.message}")
     end
   end
 
