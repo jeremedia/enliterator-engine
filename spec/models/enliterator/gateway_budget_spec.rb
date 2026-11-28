@@ -73,7 +73,7 @@ RSpec.describe Enliterator::GatewayBudget do
     before { Enliterator.configuration.on_gateway_blocked = ->(m) { calls << m } }
     after  { Enliterator.configuration.on_gateway_blocked = nil }
 
-    it "fires once per opening, not per refusal" do
+    it "fires once for a burst, not per refusal" do
       first = visit!("deferred", error: budget)
       described_class.announce!(first, RuntimeError.new(budget))
       second = visit!("deferred", error: budget)
@@ -105,28 +105,36 @@ RSpec.describe Enliterator::GatewayBudget do
     end
   end
 
-  describe "announce! across openings" do
+  describe "announce! across probes" do
     let(:calls) { [] }
     before { Enliterator.configuration.on_gateway_blocked = ->(m) { calls << m } }
     after  { Enliterator.configuration.on_gateway_blocked = nil }
 
-    it "a second refusal inside the window is the same opening (kills a shrunk OPENING_WINDOW)" do
-      visit!("deferred", error: budget, at: 2.hours.ago)
+    it "a refusal moments after another is the same beat: no second announce" do
+      visit!("deferred", error: budget, at: 1.minute.ago)
       v = visit!("deferred", error: budget)
       described_class.announce!(v, RuntimeError.new(budget))
       expect(calls).to be_empty
     end
 
-    it "a refusal after a recovery is a new opening and announces again" do
-      visit!("deferred", error: budget, at: 3.hours.ago)
-      visit!("succeeded", at: 2.hours.ago)
+    it "the LOWEST id of a concurrent burst announces (kills id< -> id<>)" do
+      first  = visit!("deferred", error: budget)
+      second = visit!("deferred", error: budget)
+      described_class.announce!(first, RuntimeError.new(budget))
+      described_class.announce!(second, RuntimeError.new(budget))
+      expect(calls.size).to eq(1)
+    end
+
+    it "the next probe refusal hours later announces again (a lost alert is retried)" do
+      visit!("deferred", error: budget, at: 6.hours.ago)
       v = visit!("deferred", error: budget)
       described_class.announce!(v, RuntimeError.new(budget))
       expect(calls.size).to eq(1)
     end
 
-    it "a refusal older than the window does not suppress a new announcement" do
-      visit!("deferred", error: budget, at: (described_class::OPENING_WINDOW + 1.hour).ago)
+    it "a refusal after a recovery announces" do
+      visit!("deferred", error: budget, at: 3.hours.ago)
+      visit!("succeeded", at: 2.hours.ago)
       v = visit!("deferred", error: budget)
       described_class.announce!(v, RuntimeError.new(budget))
       expect(calls.size).to eq(1)
@@ -164,6 +172,47 @@ RSpec.describe Enliterator::GatewayBudget do
       expect { Rake::Task["enliterator:heartbeat"].invoke }
         .not_to raise_error
       expect(Enliterator::Heartbeat.count).to eq(0)
+    end
+  end
+
+  describe "a prod-shaped probe beat (considerer ON) with the budget still spent" do
+    class BudgetDecideLLM
+      attr_reader :calls
+      def initialize = @calls = 0
+      def model_id = "m"
+      def tend(**) = (@calls += 1; raise "litellm.BudgetExceededError: Budget has been exceeded!")
+      def decide(**) = (@calls += 1; raise "litellm.BudgetExceededError: Budget has been exceeded!")
+    end
+
+    it "makes exactly ONE refused call: the tend, and no decide/consider after the break" do
+      llm = BudgetDecideLLM.new
+      Enliterator.configure do |c|
+        c.tending_facets = []
+        c.staffing = Enliterator::Staffing::Policy.new do
+          context "b" do
+            facet :f, tier: "cheap", terms: { t: "T" }
+          end
+          ladder [ "cheap" ]
+          verify_floor "cheap"
+        end
+      end
+      allow(Enliterator).to receive(:llm).and_call_original
+      allow(Enliterator).to receive(:llm).with(tier: "cheap").and_return(llm)
+      4.times { widget! }
+      # pending suggestions in 4 scopes, so consider! would decide 4 times
+      4.times do |i|
+        c = Enliterator::Context.create!(key: "s#{i}", name: "S#{i}")
+        w = Widget.create!(title: "sg#{i}", body: "b")
+        Enliterator::Suggestion.create!(tendable: w, facet: "f", context: c, proposed_key: "k#{i}",
+                                        example_value: { "x" => 1 }, status: "pending")
+      end
+      expect(Enliterator::Suggestion.pending.distinct.pluck(:context_id).size).to eq(4)
+
+      row = Enliterator::Heartbeat.beat!(budget: 1_000_000)   # considerer ON
+
+      expect(llm.calls).to eq(1)
+      expect(row.warnings.join).to match(/skipped this beat/)
+      expect(row.warnings.join).not_to match(/aws sso login/)
     end
   end
 

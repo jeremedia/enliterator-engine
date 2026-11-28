@@ -27,7 +27,8 @@ module Enliterator
 
     BUDGET_RX       = /BudgetExceeded|budget_exceeded|ExceededBudget|Budget has been exceeded/i
     PROBE_INTERVAL  = 6.hours
-    OPENING_WINDOW  = 24.hours
+    OPENING_WINDOW  = 24.hours   # how far back last_refusal looks
+    ANNOUNCE_DEBOUNCE = 10.minutes # refusals closer than this are one probe beat
 
     def exhausted?(error)
       return false if error.nil?
@@ -53,15 +54,15 @@ module Enliterator
       !Enliterator::Visit.where(status: "succeeded").where("created_at > ?", refusal.created_at).exists?
     end
 
-    # Fire the host hook once per OPENING: the lowest-id refusal since the last
-    # success (or in the last OPENING_WINDOW, whichever is later). A refusal after
-    # a recovery therefore announces again; concurrent refusals announce once
-    # (only the lowest id sees no earlier one). Called from the visitor right
-    # after the refusing visit is stamped.
+    # Fire the host hook once per PROBE: the lowest-id refusal of a burst (refusals
+    # within ANNOUNCE_DEBOUNCE of each other are one beat, and concurrent ones
+    # announce once because only the lowest id sees no earlier one). A spent key
+    # therefore announces at most once per probe interval (~4 a day) and again
+    # after any recovery, so a lost alert is retried and the host's dedup (one
+    # incident, count bumped) keeps it quiet. Called from the visitor right after
+    # the refusing visit is stamped.
     def announce!(visit, error)
-      since = [ OPENING_WINDOW.ago,
-                Enliterator::Visit.where(status: "succeeded").maximum(:created_at) ].compact.max
-      return if refusals.where("created_at > ? AND id < ?", since, visit.id).exists?
+      return if refusals.where("created_at > ? AND id < ?", ANNOUNCE_DEBOUNCE.ago, visit.id).exists?
       msg = "[enliterator] gateway budget exhausted — #{error.message.to_s.truncate(200)}; " \
             "beats pause and probe every #{PROBE_INTERVAL.inspect}"
       Enliterator.logger&.error(msg)
