@@ -230,10 +230,15 @@ module Enliterator
         else
           pulse_synthesis!(plan, run_warnings)   # v-next: gated — pulse rows with a hook only
           pulse!("considerer")  ; consider!(run_warnings) unless skip_consider
-          pulse!("conservator") ; conserve! unless skip_consider
-          pulse!("audit")       ; audit_phase!(run_warnings)
-          repeat_phase!(run_warnings)      # v0.88: gated + pulses internally — 0 ⇒ trace byte-identical
-          warm_phase!(run_warnings)        # v0.86: gated + pulses internally — unconfigured ⇒ trace byte-identical
+          if @budget_stopped
+            run_warnings << "gateway budget exhausted in the considerer — conservator, audit, repeat and warm skipped this beat"
+            log(run_warnings.last)
+          else
+            pulse!("conservator") ; conserve! unless skip_consider
+            pulse!("audit")       ; audit_phase!(run_warnings)
+            repeat_phase!(run_warnings)      # v0.88: gated + pulses internally — 0 ⇒ trace byte-identical
+            warm_phase!(run_warnings)        # v0.86: gated + pulses internally — unconfigured ⇒ trace byte-identical
+          end
         end
         pulse!("finalize")
         drain_deficit_check!(run_warnings) if mode == "enqueue"
@@ -455,6 +460,7 @@ module Enliterator
                             "#{Enliterator::GatewayBudget::PROBE_INTERVAL.inspect})"
             log(run_warnings.last)
             bedrock_deferred = 0
+            Enliterator::GatewayBudget.note_refusal!(e)
             @budget_stopped = true
             break
           end
@@ -512,6 +518,8 @@ module Enliterator
           raise if e.is_a?(StoodDown)
           raise unless Enliterator::Adapters::LLM::Bedrock.unavailable?(e)
           if Enliterator::GatewayBudget.exhausted?(e)
+            Enliterator::GatewayBudget.note_refusal!(e)   # no-op when the adapter seam already did
+            @budget_stopped = true
             run_warnings << "considerer #{key}: gateway budget exhausted — held; remaining scopes skipped (spend, not SSO)"
             log(run_warnings.last)
             break

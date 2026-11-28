@@ -46,23 +46,60 @@ module Enliterator
       Enliterator::Visit.where(status: "deferred").where("error ~* ?", BUDGET_RX.source)
     end
 
-    # True while the circuit is open: a budget refusal inside PROBE_INTERVAL with
-    # no success after it. nil-safe, and false when the ledger has no refusal.
+    # The circuit marker lives in the HOST's cache (Rails.cache), not in Visit rows:
+    # a refusal outside tend (consider, conserve, audit, MCP search/ask, the
+    # embedder) writes no visit, and an alert/circuit that only reads visits is
+    # blind to it (review r3). A shared store (solid_cache in Spine prod) carries
+    # it across the heartbeat, puma and queue processes, and its TTL IS the probe
+    # interval: when it lapses one call goes out as the probe. A host with a null
+    # store gets only the visit-based half (below).
+    MARK_KEY     = "enliterator:gateway_budget:refused"
+    ANNOUNCE_KEY = "enliterator:gateway_budget:announced"
+
+    # Raised locally, before any network call, while the circuit is open. Its
+    # message carries "BudgetExceededError" so `exhausted?` sees it as the same
+    # condition, and every phase already knows how to stop on that.
+    class Blocked < StandardError; end
+
+    # nil for a host with no real cache (null store), which falls back to the
+    # visit-based circuit.
+    def cache
+      return nil unless defined?(Rails) && Rails.respond_to?(:cache) && Rails.cache
+      Rails.cache.is_a?(ActiveSupport::Cache::NullStore) ? nil : Rails.cache
+    end
+
+    def marked?
+      !!cache&.exist?(MARK_KEY)
+    rescue StandardError
+      false
+    end
+
+    # True while the circuit is open: the cache marker is set, OR a visit-based
+    # refusal inside PROBE_INTERVAL has no success after it.
     def blocked?
+      return marked? if cache   # a usable cache is the one source of truth
       refusal = last_refusal
       return false unless refusal && refusal.created_at > PROBE_INTERVAL.ago
       !Enliterator::Visit.where(status: "succeeded").where("created_at > ?", refusal.created_at).exists?
     end
 
-    # Fire the host hook once per PROBE: the lowest-id refusal of a burst (refusals
-    # within ANNOUNCE_DEBOUNCE of each other are one beat, and concurrent ones
-    # announce once because only the lowest id sees no earlier one). A spent key
-    # therefore announces at most once per probe interval (~4 a day) and again
-    # after any recovery, so a lost alert is retried and the host's dedup (one
-    # incident, count bumped) keeps it quiet. Called from the visitor right after
-    # the refusing visit is stamped.
-    def announce!(visit, error)
-      return if refusals.where("created_at > ? AND id < ?", ANNOUNCE_DEBOUNCE.ago, visit.id).exists?
+    # THE single place a refusal is noted, from the adapter seam and the visitor:
+    # set the marker (its TTL schedules the probe) and announce once per burst
+    # (an atomic write-if-absent, so concurrent refusals announce once and a
+    # lost alert is retried at the next probe).
+    def note_refusal!(error)
+      return false unless exhausted?(error)
+      return true if error.is_a?(Blocked)   # our own local refusal must not extend the marker or re-announce
+      cache&.write(MARK_KEY, Time.current.iso8601, expires_in: PROBE_INTERVAL)
+      announce!(error)
+      true
+    rescue StandardError => e
+      Enliterator.logger&.error("[enliterator] note_refusal! failed: #{e.class}: #{e.message}")
+      false
+    end
+
+    def announce!(error)
+      return unless first_of_burst?
       msg = "[enliterator] gateway budget exhausted — #{error.message.to_s.truncate(200)}; " \
             "beats pause and probe every #{PROBE_INTERVAL.inspect}"
       Enliterator.logger&.error(msg)
@@ -71,5 +108,43 @@ module Enliterator
     rescue StandardError => e
       Enliterator.logger&.error("[enliterator] on_gateway_blocked hook failed: #{e.class}: #{e.message}")
     end
+
+    # Atomic where the cache is shared; with no usable cache, announce every time
+    # (the host's dedup absorbs it).
+    def first_of_burst?
+      return true unless cache
+      !!cache.write(ANNOUNCE_KEY, "1", expires_in: ANNOUNCE_DEBOUNCE, unless_exist: true)
+    end
+
+    # Wraps a built OpenAI-style client so EVERY call that spends the key goes
+    # through the circuit: refused locally while open and noted on refusal (the marker's
+    # TTL closes it, one probe at a time). No phase, current or future, can refuse silently or hammer a spent
+    # key, because the seam is the client, not the caller.
+    class Guard
+      def initialize(target) = @target = target
+      def method_missing(name, *args, **kw, &blk)
+        result = @target.public_send(name, *args, **kw, &blk)
+        result.is_a?(Numeric) || result.nil? || result == true || result == false ? result : Guard.new(result)
+      end
+
+      def respond_to_missing?(name, priv = false) = @target.respond_to?(name, priv)
+
+      %i[create stream_raw].each do |m|
+        define_method(m) do |*args, **kw, &blk|
+          if Enliterator::GatewayBudget.blocked?
+            raise Enliterator::GatewayBudget::Blocked,
+                  "litellm.BudgetExceededError: gateway budget exhausted (circuit open, call not sent)"
+          end
+          begin
+            @target.public_send(m, *args, **kw, &blk)
+          rescue StandardError => e
+            Enliterator::GatewayBudget.note_refusal!(e)
+            raise
+          end
+        end
+      end
+    end
+
+    def guard(client) = Guard.new(client)
   end
 end

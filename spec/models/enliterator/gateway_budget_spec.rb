@@ -68,29 +68,57 @@ RSpec.describe Enliterator::GatewayBudget do
     end
   end
 
-  describe ".announce!" do
+  # A usable shared cache (the dummy app runs a null store; Spine prod runs solid_cache).
+  let(:store) { ActiveSupport::Cache::MemoryStore.new }
+  def with_cache! = allow(described_class).to receive(:cache).and_return(store)
+
+  describe "note_refusal! (the single noting point)" do
     let(:calls) { [] }
-    before { Enliterator.configuration.on_gateway_blocked = ->(m) { calls << m } }
+    before { with_cache!; Enliterator.configuration.on_gateway_blocked = ->(m) { calls << m } }
     after  { Enliterator.configuration.on_gateway_blocked = nil }
 
-    it "fires once for a burst, not per refusal" do
-      first = visit!("deferred", error: budget)
-      described_class.announce!(first, RuntimeError.new(budget))
-      second = visit!("deferred", error: budget)
-      described_class.announce!(second, RuntimeError.new(budget))
+    it "opens the circuit and announces ONCE for a burst" do
+      3.times { described_class.note_refusal!(RuntimeError.new(budget)) }
+      expect(described_class.blocked?).to be true
       expect(calls.size).to eq(1)
       expect(calls.first).to match(/gateway budget exhausted/)
     end
 
+    it "announces again at the next probe (the burst window lapsed): a lost alert is retried" do
+      described_class.note_refusal!(RuntimeError.new(budget))
+      store.delete(described_class::ANNOUNCE_KEY)
+      described_class.note_refusal!(RuntimeError.new(budget))
+      expect(calls.size).to eq(2)
+    end
+
+    it "the marker's TTL is the probe interval: after it lapses the circuit is closed for one probe" do
+      described_class.note_refusal!(RuntimeError.new(budget))
+      store.delete(described_class::MARK_KEY)
+      expect(described_class.blocked?).to be false
+    end
+
+    it "ignores a non-budget error" do
+      expect(described_class.note_refusal!(RuntimeError.new("boom"))).to be false
+      expect(described_class.blocked?).to be false
+    end
+
+    it "our own local Blocked refusal does not re-announce" do
+      described_class.note_refusal!(RuntimeError.new(budget))
+      store.delete(described_class::ANNOUNCE_KEY)   # a fresh burst window: a REAL refusal would announce
+      expect { described_class.note_refusal!(Enliterator::GatewayBudget::Blocked.new(budget)) }
+        .not_to change { calls.size }
+    end
+
     it "never raises out of a failing hook" do
       Enliterator.configuration.on_gateway_blocked = ->(_) { raise "slack down" }
-      v = visit!("deferred", error: budget)
-      expect { described_class.announce!(v, RuntimeError.new(budget)) }.not_to raise_error
+      expect { described_class.note_refusal!(RuntimeError.new(budget)) }.not_to raise_error
     end
+
   end
 
-  describe "Visitor.fail_visit!" do
-    it "records a budget refusal as deferred (no per-record backoff) and announces it" do
+  describe "Visitor.fail_visit! (visit path)" do
+    it "records a budget refusal as deferred and notes it" do
+      with_cache!
       calls = []
       Enliterator.configuration.on_gateway_blocked = ->(m) { calls << m }
       visitor = Enliterator::Tending::Visitor.allocate
@@ -100,44 +128,53 @@ RSpec.describe Enliterator::GatewayBudget do
       visitor.send(:fail_visit!, v, RuntimeError.new(budget))
       expect(v.reload.status).to eq("deferred")
       expect(calls.size).to eq(1)
+      expect(described_class.blocked?).to be true
     ensure
       Enliterator.configuration.on_gateway_blocked = nil
     end
   end
 
-  describe "announce! across probes" do
-    let(:calls) { [] }
-    before { Enliterator.configuration.on_gateway_blocked = ->(m) { calls << m } }
-    after  { Enliterator.configuration.on_gateway_blocked = nil }
-
-    it "a refusal moments after another is the same beat: no second announce" do
-      visit!("deferred", error: budget, at: 1.minute.ago)
-      v = visit!("deferred", error: budget)
-      described_class.announce!(v, RuntimeError.new(budget))
-      expect(calls).to be_empty
+  describe "the adapter seam (Guard)" do
+    class FakeCompletions
+      attr_reader :sent
+      def initialize(err) = (@err = err; @sent = 0)
+      def create(**) = (@sent += 1; raise @err if @err; :ok)
+    end
+    class FakeClient
+      attr_reader :completions
+      def initialize(err = nil) = @completions = FakeCompletions.new(err)
+      def chat = Struct.new(:completions).new(@completions)
     end
 
-    it "the LOWEST id of a concurrent burst announces (kills id< -> id<>)" do
-      first  = visit!("deferred", error: budget)
-      second = visit!("deferred", error: budget)
-      described_class.announce!(first, RuntimeError.new(budget))
-      described_class.announce!(second, RuntimeError.new(budget))
-      expect(calls.size).to eq(1)
+    before { with_cache! }
+
+    it "a refusal anywhere opens the circuit; later calls are refused LOCALLY, before the network" do
+      fake = FakeClient.new(RuntimeError.new(budget))
+      g = described_class.guard(fake)
+      expect { g.chat.completions.create(model: "m") }.to raise_error(/Budget/)
+      3.times { expect { g.chat.completions.create(model: "m") }.to raise_error(Enliterator::GatewayBudget::Blocked) }
+      expect(fake.completions.sent).to eq(1)
     end
 
-    it "the next probe refusal hours later announces again (a lost alert is retried)" do
-      visit!("deferred", error: budget, at: 6.hours.ago)
-      v = visit!("deferred", error: budget)
-      described_class.announce!(v, RuntimeError.new(budget))
-      expect(calls.size).to eq(1)
+    it "a call passes through while the circuit is closed (the probe after the marker lapses)" do
+      described_class.note_refusal!(RuntimeError.new(budget))
+      store.delete(described_class::MARK_KEY)
+      fake = FakeClient.new
+      expect(described_class.guard(fake).chat.completions.create(model: "m")).to eq(:ok)
+      expect(fake.completions.sent).to eq(1)
     end
 
-    it "a refusal after a recovery announces" do
-      visit!("deferred", error: budget, at: 3.hours.ago)
-      visit!("succeeded", at: 2.hours.ago)
-      v = visit!("deferred", error: budget)
-      described_class.announce!(v, RuntimeError.new(budget))
-      expect(calls.size).to eq(1)
+    it "the real Gateway and OpenAI-embedder clients are built behind the guard" do
+      gw = Enliterator::Adapters::LLM::Gateway.new(tier: "t", base_url: "http://x/v1", api_key: "k")
+      expect(gw.send(:client)).to be_a(Enliterator::GatewayBudget::Guard)
+      em = Enliterator::Adapters::Embedder::OpenAI.new(api_key: "k", base_url: Enliterator.configuration.gateway_base_url)
+      expect(em.send(:client)).to be_a(Enliterator::GatewayBudget::Guard)
+    end
+
+    it "a non-budget error passes through untouched and opens nothing" do
+      g = described_class.guard(FakeClient.new(RuntimeError.new("boom")))
+      expect { g.chat.completions.create }.to raise_error("boom")
+      expect(described_class.blocked?).to be false
     end
   end
 
@@ -172,6 +209,58 @@ RSpec.describe Enliterator::GatewayBudget do
       expect { Rake::Task["enliterator:heartbeat"].invoke }
         .not_to raise_error
       expect(Enliterator::Heartbeat.count).to eq(0)
+    end
+  end
+
+  describe "a refusal first seen OUTSIDE work_items! (review r3: empty plan, held scopes)" do
+    class GuardedDecideLLM
+      attr_reader :sent
+      def initialize(budget_msg)
+        @fake = FakeClient.new(RuntimeError.new(budget_msg))
+        @guard = Enliterator::GatewayBudget.guard(@fake)
+      end
+      def sent = @fake.completions.sent
+      def model_id = "m"
+      def tend(**) = @guard.chat.completions.create(model: "m")
+      def decide(**) = @guard.chat.completions.create(model: "m")
+    end
+
+    it "1 call, circuit open, 1 announce, and the NEXT beat is Blocked" do
+      allow(described_class).to receive(:cache).and_return(ActiveSupport::Cache::MemoryStore.new)
+      calls = []
+      Enliterator.configuration.on_gateway_blocked = ->(m) { calls << m }
+      llm = GuardedDecideLLM.new(budget)
+      Enliterator.configure do |c|
+        c.tending_facets = []
+        c.staffing = Enliterator::Staffing::Policy.new do
+          context "b" do
+            facet :f, tier: "cheap", terms: { t: "T" }
+          end
+          ladder [ "cheap" ]
+          verify_floor "cheap"
+        end
+      end
+      allow(Enliterator).to receive(:llm).and_call_original
+      allow(Enliterator).to receive(:llm).with(tier: "cheap").and_return(llm)
+      # nothing to tend (empty plan), four scopes with held suggestions
+      4.times do |i|
+        c = Enliterator::Context.create!(key: "h#{i}", name: "H#{i}")
+        w = Widget.create!(title: "hg#{i}", body: "b")
+        w.update_columns(created_at: 90.days.ago, updated_at: 90.days.ago)
+        Enliterator::Suggestion.create!(tendable: w, facet: "f", context: c, proposed_key: "k#{i}",
+                                        example_value: { "x" => 1 }, status: "pending")
+      end
+
+      row = Enliterator::Heartbeat.beat!(budget: 1_000, force: true)
+
+      expect(llm.sent).to eq(1)
+      expect(described_class.blocked?).to be true
+      expect(calls.size).to eq(1)
+      expect(row.warnings.join).to match(/budget exhausted/)
+      expect(row.warnings.join).to match(/conservator, audit, repeat and warm skipped/)
+      expect { Enliterator::Heartbeat.open! }.to raise_error(Enliterator::Heartbeat::Blocked)
+    ensure
+      Enliterator.configuration.on_gateway_blocked = nil
     end
   end
 

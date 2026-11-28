@@ -78,7 +78,9 @@ module Enliterator
                    timeout: Enliterator.configuration.gateway_timeout,
                    max_retries: Enliterator.configuration.gateway_max_retries }
           opts[:base_url] = @base_url if @base_url
-          ::OpenAI::Client.new(**opts)
+          c = ::OpenAI::Client.new(**opts)
+          # Only a client pointed at the LLM gateway shares its key's budget.
+          @base_url.to_s == Enliterator.configuration.gateway_base_url.to_s ? Enliterator::GatewayBudget.guard(c) : c
         end
 
         # Pull the float vector out of the embeddings response. Handles the
