@@ -65,6 +65,25 @@ RSpec.describe "Enliterator MCP protocol", type: :request do
     expect(JSON.parse(response.body).dig("error", "code")).to eq(-32700)
   end
 
+  it "logs a tool failure by its class and place, never the words the caller sent" do
+    lines = []
+    allow(Enliterator.logger).to receive(:warn) { |line| lines << line }
+    allow(Enliterator::Mcp).to receive(:dispatch).and_raise(ArgumentError, "bad query LOGMARK private words")
+    out = rpc({ jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "search", arguments: { q: "LOGMARK" } } })
+    expect(out["result"]["isError"]).to be(true)
+    expect(lines.grep(/mcp tool search failed — ArgumentError: at /).size).to eq(1)
+    expect(lines.join).not_to include("LOGMARK")
+  end
+
+  it "logs the length of an unknown type filter, never what was typed" do
+    lines = []
+    allow(Enliterator.logger).to receive(:info) { |line| lines << line }
+    rpc({ jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "search", arguments: { q: "x", type: "LOGMARK words" } } })
+    expect(lines.grep(/unknown type filter \(13 characters\)/).size).to eq(1)
+    # Rails' own "Parameters:" line is the host's to filter; this is about the engine's lines.
+    expect(lines.grep(/\[enliterator\]/).join).not_to include("LOGMARK")
+  end
+
   it "renders a tool failure as isError with an actionable message, never a backtrace" do
     out = rpc(jsonrpc: "2.0", id: 7, method: "tools/call",
               params: { name: "record_entry", arguments: { type: "String", id: "1" } })

@@ -501,7 +501,7 @@ namespace :enliterator do
         v = record.tend!(facet: facet, context: ctx)
         log.call("  [#{i + 1}/#{members.size}] #{m.member_type}/#{m.member_id} tier=#{v.tier} conf=#{v.confidence} status=#{v.status}")
       rescue => e
-        log.call("  [#{i + 1}/#{members.size}] #{m.member_type}/#{m.member_id} FAILED #{e.class}: #{e.message}")
+        log.call("  [#{i + 1}/#{members.size}] #{m.member_type}/#{m.member_id} FAILED #{e.class}: #{Enliterator.log_message(e)}")
       end
     end
   end

@@ -586,10 +586,15 @@ module Enliterator
       configuration.embedder_adapter || Adapters::Embedder::Null.new
     end
 
-    # An error for the log. A malformed model answer is quoted in its message (after " Snippet:") for the visit's own
-    # row; the host's log is read by other people and must not hold a record's text.
+    # What a log line may say about an error: where it was raised, never its message. A message can quote anything
+    # the code was handling (a database error quotes the statement, a tool's error its arguments), and a host's log
+    # is read by other people than its records. An error that knows what is safe to say answers for_log
+    # (the adapters' format error does). The full message stays on the row that failed.
     def log_message(error)
-      error.message.to_s.split(Enliterator::Adapters::LLM::ResponseFormatError::QUOTE, 2).first.to_s
+      return error.for_log if error.respond_to?(:for_log)
+
+      place = error.backtrace_locations&.first
+      place ? "at #{File.basename(place.path)}:#{place.lineno}" : "no backtrace"
     end
 
     def logger

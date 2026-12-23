@@ -10,6 +10,8 @@ module Enliterator
       class ResponseFormatError < StandardError
         # A malformed answer is quoted after this word, for the visit's own row. The log gets what stands before it.
         QUOTE = " Snippet:"
+
+        def for_log = message.to_s.split(QUOTE, 2).first.to_s
       end
 
       # v0.57.1: the PROVIDER-SERIALIZATION quirk, named honestly. Root cause

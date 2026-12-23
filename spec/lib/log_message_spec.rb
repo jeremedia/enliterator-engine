@@ -4,14 +4,23 @@ require "rails_helper"
 # A host's log is read by other people than its records. The engine names what happened there, never a record's text.
 RSpec.describe "Enliterator.log_message" do
   let(:error) do
+    Enliterator::Adapters::LLM::Base # the error classes live in its file
     Enliterator::Adapters::LLM::ProviderSerializationError.new(
       "claims arrived as an unparseable JSON string (finish_reason=stop). Snippet: \"LOGMARK private words\"")
   end
 
-  it "keeps the reason and drops the quoted answer" do
+  it "keeps the engine's own reason and drops the answer it quotes" do
     expect(Enliterator.log_message(error)).to eq("claims arrived as an unparseable JSON string (finish_reason=stop).")
-    expect(Enliterator.log_message(StandardError.new("plain"))).to eq("plain")
-    expect(Enliterator.log_message(StandardError.new(nil))).to eq("StandardError")
+  end
+
+  it "says where any other error was raised, never its message" do
+    raised = begin
+      raise ArgumentError, "LOGMARK private words"
+    rescue ArgumentError => e
+      e
+    end
+    expect(Enliterator.log_message(raised)).to match(/\Aat log_message_spec\.rb:\d+\z/)
+    expect(Enliterator.log_message(StandardError.new("LOGMARK"))).to eq("no backtrace")
   end
 
   # Both adapters quote after the same word; one that quoted differently would pass by the function.
@@ -21,12 +30,25 @@ RSpec.describe "Enliterator.log_message" do
     expect(raises).to all(match(/Snippet: \#\{snippet\.inspect\}/))
   end
 
-  it "no log line in the engine quotes a message that can hold an answer" do
-    lines = Dir[Enliterator::Engine.root.join("app/{services,models}/enliterator/{tending,adapters,chat}/**/*.rb")].flat_map do |file|
-      File.read(file).scan(/(?:logger&?\.\w+|log_event)\(.*?\)\s*$/m).grep(/\be(?:rror)?\.message/).map { |call| "#{File.basename(file)}: #{call.lines.first.strip}" }
+  # The whole engine, not a list of folders: a new file is covered the day it is written.
+  describe "every log call in the engine" do
+    let(:sources) do
+      Dir[Enliterator::Engine.root.join("{app,lib}/**/*.{rb,rake}")].to_h { |file| [ File.basename(file), File.read(file) ] }
     end
-    expect(lines - [ "recorder.rb: #{RECORDER}", "loop.rb: #{SOURCES}" ]).to be_empty
+
+    it "prints no error message" do
+      calls = sources.flat_map do |name, code|
+        code.scan(/(?:logger&?\.\w+|\blog(?:_event|\.call)?)\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)/m).map { |call| [ name, call ] }
+      end
+      expect(calls.size).to be > 100
+      quoting = calls.select { |_, call| call.match?(/\.(?:full_)?message\b/) }
+      # The stand-down is raised by the heartbeat itself and names another process, not a record.
+      expect(quoting).to eq([ [ "heartbeat.rb", 'log("standing down: #{e.message}")' ] ])
+    end
+
+    it "copies no warning that carries an error message" do
+      copied = sources.select { |_, code| code.match?(/\.message[^\n]*\n\s*log\(run_warnings\.last\)/) }
+      expect(copied.keys).to be_empty
+    end
   end
-  RECORDER = 'logger&.warn("[enliterator] chat recorder failed: #{e.class}: #{e.message}")'
-  SOURCES = 'logger&.warn("[enliterator] extract_sources(#{tool_name}) failed: #{e.class}: #{e.message}")'
 end

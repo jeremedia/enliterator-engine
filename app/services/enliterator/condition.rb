@@ -128,7 +128,7 @@ module Enliterator
               probe[:block].call(record)
             rescue => e
               probe_errors += 1
-              log("probe #{name} errored on #{record.class.name}/#{record.id}: #{e.class}: #{e.message}")
+              log("probe #{name} errored on #{record.class.name}/#{record.id}: #{e.class}: #{Enliterator.log_message(e)}")
               rows << measure_row(record, "#{PROBE_PREFIX}#{name}", nil,
                                   { "probe_error" => "#{e.class}: #{e.message}" }, now)
               # Instrument failure ≠ record failure: excluded from the rollup.

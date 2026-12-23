@@ -41,6 +41,19 @@ RSpec.describe Enliterator::Chat::Loop do
     expect(err.last[:message]).to match(/not (allowed|available)/i)
   end
 
+  it "logs a refused or failed tool by its kind, never a name the model made up or the error's words" do
+    lines = []
+    allow(Enliterator.logger).to receive(:warn) { |line| lines << line }
+    allow(Enliterator::Mcp).to receive(:dispatch).and_raise(ArgumentError, "bad LOGMARK query")
+    run(ScriptedLLM.new(calls({ id: "1", name: "LOGMARK_tool", arguments: {} },
+                              { id: "2", name: "route_to", arguments: { "agent" => "LOGMARK desk" } },
+                              { id: "3", name: "search", arguments: { "q" => "LOGMARK" } }), "done"))
+    expect(events.count { |e, _| e == :tool_call_error }).to eq(3)
+    expect(lines.grep(/chat tool error: refused\z/).size).to eq(2)
+    expect(lines.grep(/chat tool error: search ArgumentError: at /).size).to eq(1)
+    expect(lines.join).not_to include("LOGMARK")
+  end
+
   it "intercepts route_to FIRST (never dispatches it) and switches the active agent" do
     expect(Enliterator::Mcp).not_to receive(:dispatch)
     run(ScriptedLLM.new(calls({ id: "1", name: "route_to", arguments: { "agent" => "CHDS" } }), "now at CHDS"))

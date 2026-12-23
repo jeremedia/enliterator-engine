@@ -71,7 +71,7 @@ module Enliterator
     rescue ActionController::Live::ClientDisconnected
       # client navigated away mid-stream — nothing to clean up beyond the ensure
     rescue => e
-      Enliterator.logger&.error("[enliterator] conversation stream error: #{e.class}: #{e.message}")
+      Enliterator.logger&.error("[enliterator] conversation stream error: #{e.class}: #{Enliterator.log_message(e)}")
       # status/headers are already committed once streaming began; surface as an event.
       # ErrorReport gates ACTIONABLE detail behind error_detail? — off (prod) yields the
       # byte-identical {message: "conversation failed"} floor; on (dev) adds detail/where/hint.
@@ -108,7 +108,7 @@ module Enliterator
     rescue ActionController::Live::ClientDisconnected
       # client navigated away mid-replay — nothing to clean up beyond the ensure
     rescue => e
-      Enliterator.logger&.error("[enliterator] replay error: #{e.class}: #{e.message}")
+      Enliterator.logger&.error("[enliterator] replay error: #{e.class}: #{Enliterator.log_message(e)}")
       sse(:error, message: "replay failed") rescue nil
     ensure
       response.stream.close

@@ -204,7 +204,7 @@ module Enliterator
           end
         refs.filter_map { |r| source_ref(r) }.uniq { |r| [ r[:type], r[:id] ] }
       rescue StandardError => e
-        Enliterator.logger&.warn("[enliterator] extract_sources(#{tool_name}) failed: #{e.class}: #{e.message}")
+        Enliterator.logger&.warn("[enliterator] extract_sources(#{tool_name}) failed: #{e.class}: #{Enliterator.log_message(e)}")
         []
       end
 
@@ -233,7 +233,9 @@ module Enliterator
           payload.merge!(rep.slice(:detail, :where, :hint))
         end
         emit(:tool_call_error, **payload)
-        Enliterator.logger&.warn("[enliterator] chat tool error: #{message}")
+        # The message can carry a name the model made up; the log gets the kind of failure.
+        kind = error ? "#{call[:name]} #{error.class}: #{Enliterator.log_message(error)}" : "refused"
+        Enliterator.logger&.warn("[enliterator] chat tool error: #{kind}")
         messages << tool_result_message(call, { error: message })
       end
 

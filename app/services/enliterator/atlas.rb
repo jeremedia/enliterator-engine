@@ -197,7 +197,7 @@ module Enliterator
           edge_index(context: ctx)
           out[key] = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).round(2)
         rescue => e
-          Enliterator.logger&.warn("[enliterator] atlas warm #{key} failed: #{e.class}: #{e.message}")
+          Enliterator.logger&.warn("[enliterator] atlas warm #{key} failed: #{e.class}: #{Enliterator.log_message(e)}")
           out[key] = "failed: #{e.class}"
         end
       end

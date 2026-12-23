@@ -24,7 +24,7 @@ module Enliterator
           budget_hit:   answer.to_s.match?(/step budget|time budget/)
         )
       rescue StandardError => e
-        Enliterator.logger&.warn("[enliterator] chat recorder failed: #{e.class}: #{e.message}")
+        Enliterator.logger&.warn("[enliterator] chat recorder failed: #{e.class}: #{Enliterator.log_message(e)}")
         nil
       end
 

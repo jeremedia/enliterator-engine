@@ -28,7 +28,7 @@ module Enliterator
         vocab_pending:  Enliterator::Suggestion.pending.count
       }
     rescue => e
-      Rails.logger.warn("[enliterator] About stats unavailable: #{e.class}: #{e.message}")
+      Rails.logger.warn("[enliterator] About stats unavailable: #{e.class}: #{Enliterator.log_message(e)}")
       nil
     end
   end
