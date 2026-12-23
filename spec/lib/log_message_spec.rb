@@ -124,6 +124,19 @@ RSpec.describe "Enliterator.log_message" do
       expect(lines.join).not_to include("LOGMARK")
     end
 
+    it "a task's plan names its lanes to whoever runs it, not to the log" do
+      context = Enliterator::Context.create!(key: "logmark-private-title", name: "LOGMARK private title")
+      item = Enliterator::Heartbeat::Plan::Item.new(tendable_type: "Widget", tendable_id: 1, facet: "summary", context: context, reason: "frontier", est_tokens: 10)
+      plan = Enliterator::Heartbeat::Plan.new(budget: 100, change_cap: 0, items: [ item ], warnings: [], frontier_remaining: {}, horizon_tokens: 0)
+      allow(Enliterator::Heartbeat).to receive(:plan).and_return(plan)
+      ENV["PLAN"] = "1"
+      expect { run_task("enliterator:heartbeat") }.to output(%r{logmark-private-title/summary}).to_stdout
+      expect(lines.grep(/total: 1 item/).size).to eq(1)
+      expect(lines.join.downcase).not_to include("logmark")
+    ensure
+      ENV.delete("PLAN")
+    end
+
     it "the audit task shows claim and reason to whoever runs it, not to the log" do
       record = Widget.create!(title: "Acme", body: "x")
       visit = Enliterator::Visit.create!(tendable: record, facet: "summary", tier: "cheap", status: "succeeded")

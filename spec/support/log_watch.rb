@@ -4,12 +4,17 @@
 # watches the ones that are really written: after each example, no line the engine logged may hold a context's key or
 # name, a claim's text, a record's title or body, or an error stored on a row, as they stand in that example's database.
 # An example that has to log such text says so: `log_watch: false`, with the reason beside it.
+#
+# What it doesn't see: text already cut or escaped, claims that aren't plain strings, values gone before the example
+# ends, chat questions and answers (their own specs send markers), and specs that replace the logger with a double.
 module LogWatch
   LINES = []
+  # Where a Logger turns a message into the line it writes: after the severity check, with a block already called.
   module Tap
-    def add(severity, message = nil, progname = nil)
-      text = (message || (block_given? ? nil : progname)).to_s
-      LINES << text if text.include?("[enliterator")
+    private
+
+    def format_message(severity, datetime, progname, message)
+      LINES << message.to_s if message.to_s.include?("[enliterator")
       super
     end
   end
@@ -20,8 +25,8 @@ module LogWatch
     texts += Enliterator::Claim.pluck(:value).select { |value| value.is_a?(String) }
     texts += Widget.pluck(:title, :body).flatten
     texts += [ Enliterator::Visit, Enliterator::Heartbeat ].flat_map { |model| model.where.not(error: nil).pluck(:error) }
-    # Short ones ("x", "root") also occur in ordinary words.
-    texts.compact.map(&:to_s).select { |text| text.length > 5 }.uniq
+    # Short ones ("x", "root", "finished") also occur in the engine's own sentences.
+    texts.compact.map(&:to_s).select { |text| text.length > 8 }.uniq
   end
 end
 
