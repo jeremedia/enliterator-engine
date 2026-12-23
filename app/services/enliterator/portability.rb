@@ -126,7 +126,8 @@ module Enliterator
       # v0.90: this database is now a copy — record where it came from.
       record_import!(manifest)
       # v0.86: the import replaced every claim, so the edge indexes are cold.
-      Enliterator::Atlas.warm!.each { |key, outcome| log "import: atlas warm #{key} → #{outcome}" }
+      warmed = Enliterator::Atlas.warm!.values
+      log "import: atlas warm: #{warmed.grep(Numeric).size} context(s), #{warmed.grep(String).size} failed"
       manifest
     end
 

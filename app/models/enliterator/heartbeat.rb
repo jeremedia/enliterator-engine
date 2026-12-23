@@ -69,7 +69,7 @@ module Enliterator
       )
       if the_plan.items.empty?
         Enliterator.logger&.info("[enliterator:pulse] nothing to pulse — no row opened " \
-                                 "(targets=#{Array(targets).size} stale=#{stale} context=#{context.inspect})")
+                                 "(targets=#{Array(targets).size} stale=#{stale} context=#{context ? "given" : "none"})")
         return nil
       end
 
@@ -395,7 +395,7 @@ module Enliterator
             visit = record.tend!(facet: item.facet, context: item.context,
                                  heartbeat: self, reason: item.reason)
             counts[item.reason]["succeeded"] += 1
-            log("[#{i + 1}/#{plan.items.size}] #{item.reason} #{item.lane} " \
+            log("[#{i + 1}/#{plan.items.size}] #{item.reason} #{item.log_lane} " \
                 "#{item.tendable_type}/#{item.tendable_id} tier=#{visit.tier} " \
                 "conf=#{visit.confidence} spent=#{actual_tokens_spent}/#{budget_tokens}")
           else

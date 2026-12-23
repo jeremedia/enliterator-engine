@@ -173,7 +173,7 @@ namespace :enliterator do
       plan = Enliterator::Heartbeat.plan(budget: budget)
       log.call("── heartbeat plan ── budget #{plan.budget} tokens (change cap #{plan.change_cap})")
       plan.lane_counts.sort.each do |lane, reasons|
-        log.call("   #{lane}: #{reasons.sort.map { |r, n| "#{r}=#{n}" }.join('  ')}")
+        puts("   #{lane}: #{reasons.sort.map { |r, n| "#{r}=#{n}" }.join('  ')}")
       end
       log.call("   total: #{plan.items.size} item(s), est #{plan.est_total} tokens")
       log.call("   #{plan.horizon_line}")
@@ -221,7 +221,7 @@ namespace :enliterator do
         plan = Enliterator::Heartbeat::Pulse.resolve(targets: targets, stale: stale,
                                                      context: context, budget: budget)
         log.call("── pulse plan ── budget #{plan.budget} tokens")
-        plan.lane_counts.sort.each { |lane, reasons| log.call("   #{lane}: #{reasons.sort.map { |r, n| "#{r}=#{n}" }.join('  ')}") }
+        plan.lane_counts.sort.each { |lane, reasons| puts("   #{lane}: #{reasons.sort.map { |r, n| "#{r}=#{n}" }.join('  ')}") }
         log.call("   total: #{plan.items.size} item(s), est #{plan.est_total} tokens")
         next
       end
