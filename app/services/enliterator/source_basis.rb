@@ -99,7 +99,7 @@ module Enliterator
       end
       segs
     rescue StandardError => e
-      Enliterator.logger&.warn("[enliterator] source_basis: segments raised #{e.class}: #{e.message}")
+      Enliterator.logger&.warn("[enliterator] source_basis: segments raised #{e.class}: #{Enliterator.log_message(e)}")
       nil
     end
   end

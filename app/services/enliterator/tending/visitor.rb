@@ -975,7 +975,7 @@ module Enliterator
           updated_at:  Time.current
         )
         log_event("fail", visit_id: visit.id, facet: facet, tier: visit.tier,
-                          status: status, error: error.message)
+                          status: status, error: Enliterator.log_message(error))
       end
 
       def input_refs_for(visit, neighbors:, state:)

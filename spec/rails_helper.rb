@@ -22,6 +22,8 @@ rescue ActiveRecord::PendingMigrationError => e
   abort e.to_s.strip
 end
 
+require_relative "support/log_watch"
+
 RSpec.configure do |config|
   # Reset Enliterator to defaults before the suite so the Null adapters are the
   # baseline in tests (no network, deterministic). Individual specs may override

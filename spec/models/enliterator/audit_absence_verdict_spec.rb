@@ -35,6 +35,14 @@ RSpec.describe "v0.72.5 absence verdict (Audit::Examiner)" do
     )
   end
 
+  it "logs a coerced verdict by facet, not by the key a model may have made up" do
+    lines = []
+    allow(Enliterator.configuration.logger).to receive(:info) { |line| lines << line }
+    verdict_for(AbsenceExaminerLLMStub.new(verdict: "unsupported"), value: "")
+    expect(lines.grep(/absence_verdict_coerced facet=legal_relations from=unsupported to=unverifiable/).size).to eq(1)
+    expect(lines.join).not_to include("supersedes")
+  end
+
   describe "the prompt swap" do
     it "swaps in the absence block for a blank value — SWAP, not append (the two contradict)" do
       stub = AbsenceExaminerLLMStub.new

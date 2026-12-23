@@ -7,6 +7,8 @@
 #
 #   bin/rails enliterator:tend
 #
+# Two outputs: `log` goes to the host's log and carries counts, ids and settings. `puts` goes to whoever runs the
+# task and may show a claim, a term, a name or an error's message. Keep records' text out of `log`.
 namespace :enliterator do
   desc "Enqueue tending visits for stale/untended records (per model, per facet)"
   task tend: :environment do
@@ -99,7 +101,7 @@ namespace :enliterator do
     abort "context #{ctx_key.inspect} not found" if ctx_key && context.nil?
 
     prog = Enliterator::Revalidation.progress(facet: facet, context: context)
-    log.call("facet=#{facet} context=#{ctx_key || 'root'} — #{prog[:revalidated]}/#{prog[:total]} revalidated, #{prog[:remaining]} remaining")
+    log.call("facet=#{facet} context=#{Enliterator.log_context(context)} — #{prog[:revalidated]}/#{prog[:total]} revalidated, #{prog[:remaining]} remaining")
 
     if dry
       log.call("DRY — no visits enqueued.")
@@ -171,11 +173,11 @@ namespace :enliterator do
       plan = Enliterator::Heartbeat.plan(budget: budget)
       log.call("── heartbeat plan ── budget #{plan.budget} tokens (change cap #{plan.change_cap})")
       plan.lane_counts.sort.each do |lane, reasons|
-        log.call("   #{lane}: #{reasons.sort.map { |r, n| "#{r}=#{n}" }.join('  ')}")
+        puts("   #{lane}: #{reasons.sort.map { |r, n| "#{r}=#{n}" }.join('  ')}")
       end
       log.call("   total: #{plan.items.size} item(s), est #{plan.est_total} tokens")
       log.call("   #{plan.horizon_line}")
-      plan.warnings.each { |w| log.call("   ⚠ #{w}") }
+      plan.warnings.each { |w| puts("   ⚠ #{w}") }
       next
     end
 
@@ -189,7 +191,7 @@ namespace :enliterator do
       log.call("heartbeat ##{row.id} #{row.error ? 'ABORTED' : 'done'} — " \
                "planned #{row.planned_count}, executed #{row.executed.values.sum { |c| c.values.sum }}, " \
                "tokens #{row.tokens_spent['total'] || 'enqueued'}")
-      row.warnings.each { |w| log.call("   ⚠ #{w}") }
+      row.warnings.each { |w| puts("   ⚠ #{w}") }
     rescue Enliterator::Heartbeat::Overlap => e
       abort "[enliterator:heartbeat] REFUSED: #{e.message}"
     end
@@ -219,7 +221,7 @@ namespace :enliterator do
         plan = Enliterator::Heartbeat::Pulse.resolve(targets: targets, stale: stale,
                                                      context: context, budget: budget)
         log.call("── pulse plan ── budget #{plan.budget} tokens")
-        plan.lane_counts.sort.each { |lane, reasons| log.call("   #{lane}: #{reasons.sort.map { |r, n| "#{r}=#{n}" }.join('  ')}") }
+        plan.lane_counts.sort.each { |lane, reasons| puts("   #{lane}: #{reasons.sort.map { |r, n| "#{r}=#{n}" }.join('  ')}") }
         log.call("   total: #{plan.items.size} item(s), est #{plan.est_total} tokens")
         next
       end
@@ -239,7 +241,7 @@ namespace :enliterator do
         log.call("pulse ##{row.id} #{row.error ? 'ABORTED' : 'done'} — " \
                  "executed #{row.executed.values.sum { |c| c.values.sum }}, " \
                  "tokens #{row.tokens_spent['total'] || 'enqueued'}")
-        row.warnings.each { |w| log.call("   ⚠ #{w}") }
+        row.warnings.each { |w| puts("   ⚠ #{w}") }
       end
     # A bad CONTEXT= (typo) or unscoped STALE= raises ArgumentError from the
     # resolver — surface it as a clean caller error, not a stack trace. `next`
@@ -368,10 +370,10 @@ namespace :enliterator do
       case outcome
       when Enliterator::Audit
         log.call("[#{i + 1}/#{sample[:claims].size}] #{outcome.verdict.upcase.ljust(13)} " \
-                 "#{claim.visit&.facet}/#{claim.key} #{claim.tendable_type}/#{claim.tendable_id}" \
+                 "#{claim.visit&.facet} claim ##{claim.id} #{claim.tendable_type}/#{claim.tendable_id}" \
                  "#{outcome.source_truncated ? ' (source truncated)' : ''}")
-        log.call("    claim: #{claim.value.is_a?(String) ? claim.value[0, 140] : claim.value.to_json[0, 140]}")
-        log.call("    examiner: #{outcome.rationale[0, 200]}")
+        puts("    claim: #{claim.value.is_a?(String) ? claim.value[0, 140] : claim.value.to_json[0, 140]}")
+        puts("    examiner: #{outcome.rationale[0, 200]}")
       when :unavailable
         abort "[enliterator:audit] examiner unavailable (Null adapter) — configure the gateway"
       else
@@ -397,11 +399,11 @@ namespace :enliterator do
     scope = Enliterator::Lacuna.open
     scope = scope.where(context_id: ctx.id) if ctx
 
-    log.call("#{scope.count} open lacuna(e)#{ctx ? " in #{ctx.key}" : ''}")
+    log.call("#{scope.count} open lacuna(e)#{ctx ? " in #{Enliterator.log_context(ctx)}" : ''}")
     scope.group(:facet).count.sort_by { |_, n| -n }.each { |f, n| log.call("  facet #{f}: #{n}") }
     scope.group(:diagnosis).count.sort_by { |_, n| -n }.each { |d, n| log.call("  diagnosis #{d}: #{n}") }
     scope.includes(:tendable).order(detections: :desc, id: :desc).limit(50).each do |l|
-      log.call("  - #{l.facet}/#{l.key} [#{l.diagnosis}] #{l.tendable_type}/#{l.tendable_id} (×#{l.detections})")
+      puts("  - #{l.facet}/#{l.key} [#{l.diagnosis}] #{l.tendable_type}/#{l.tendable_id} (×#{l.detections})")
     end
   end
 
@@ -412,7 +414,7 @@ namespace :enliterator do
     ctx = ENV["CONTEXT"].present? ? Enliterator::Context.find_by_key!(ENV["CONTEXT"]) : nil
     o   = Enliterator::Authority.new(context: ctx).overview
     m   = o[:metrics]
-    log.call("vocabulary health#{ctx ? " in #{ctx.key}" : ''}:")
+    log.call("vocabulary health#{ctx ? " in #{Enliterator.log_context(ctx)}" : ''}:")
     log.call("  distinct proposed keys: #{m[:distinct_keys]}")
     log.call("  preferred terms:        #{m[:preferred_terms]}")
     log.call("  UF variants:            #{m[:variant_keys]}")
@@ -420,7 +422,7 @@ namespace :enliterator do
     log.call("  one-off tail:           #{m[:one_off_pct] || '—'}% (#{m[:one_off_keys]}/#{m[:distinct_keys]} keys on 1 record)")
     log.call("  biggest rings:")
     o[:rings].first(10).each do |r|
-      log.call("    #{r[:term]}: #{r[:variant_count]} variant(s)#{r[:dumping_ground] ? ' ⚠ dumping ground' : ''}")
+      puts("    #{r[:term]}: #{r[:variant_count]} variant(s)#{r[:dumping_ground] ? ' ⚠ dumping ground' : ''}")
     end
   end
 
@@ -439,7 +441,7 @@ namespace :enliterator do
     log = ->(msg) { logger ? logger.info("[enliterator:consider] #{msg}") : puts(msg) }
     ctx = ENV["CONTEXT"].present? ? Enliterator::Context.find_by_key!(ENV["CONTEXT"]) : nil
     s = Enliterator::Considerer.new(context: ctx).consider!
-    log.call("considered #{s[:considered]}#{ctx ? " in #{ctx.key}" : ''} — auto-mapped #{s[:auto_mapped]}, " \
+    log.call("considered #{s[:considered]}#{ctx ? " in #{Enliterator.log_context(ctx)}" : ''} — auto-mapped #{s[:auto_mapped]}, " \
              "auto-rejected #{s[:auto_rejected]}, #{s[:approves_recommended]} approval(s) recommended, #{s[:held]} held")
   end
 
@@ -457,12 +459,12 @@ namespace :enliterator do
     if r[:skipped]
       log.call("skipped: #{r[:skipped]} — set config.name_authority_keys or pass KEYS=")
     else
-      log.call("reconciled #{r[:values]} name value(s)#{ctx ? " in #{ctx.key}" : ''} → " \
+      log.call("reconciled #{r[:values]} name value(s)#{ctx ? " in #{Enliterator.log_context(ctx)}" : ''} → " \
                "#{r[:auto]} authority record(s), #{r[:held]} held for review")
       held = Enliterator::NameAuthority.where(context_id: ctx&.id, status: "held").limit(50)
       if held.any?
         log.call("held (need review — ambiguous or concatenated):")
-        held.each { |h| log.call("  - #{Array(h.variants).join(' | ')}") }
+        held.each { |h| puts("  - #{Array(h.variants).join(' | ')}") }
       end
     end
   end
@@ -493,7 +495,7 @@ namespace :enliterator do
                   .reject { |m| done.include?([ m.member_type, m.member_id ]) }
       members = members.first(limit) if limit
 
-      log.call("#{ctx.key} / #{facet}: tending #{members.size} member(s) (#{done.size} already done)")
+      log.call("#{Enliterator.log_context(ctx)} / #{facet}: tending #{members.size} member(s) (#{done.size} already done)")
       members.each_with_index do |m, i|
         record = m.member
         next log.call("  [#{i + 1}] #{m.member_type}/#{m.member_id} MISSING — skipped") if record.nil?
@@ -501,7 +503,7 @@ namespace :enliterator do
         v = record.tend!(facet: facet, context: ctx)
         log.call("  [#{i + 1}/#{members.size}] #{m.member_type}/#{m.member_id} tier=#{v.tier} conf=#{v.confidence} status=#{v.status}")
       rescue => e
-        log.call("  [#{i + 1}/#{members.size}] #{m.member_type}/#{m.member_id} FAILED #{e.class}: #{e.message}")
+        log.call("  [#{i + 1}/#{members.size}] #{m.member_type}/#{m.member_id} FAILED #{e.class}: #{Enliterator.log_message(e)}")
       end
     end
   end
@@ -996,7 +998,7 @@ namespace :enliterator do
     abort "[enliterator:census] no context #{ENV['CONTEXT'].inspect}" if ENV["CONTEXT"].present? && context.nil?
 
     log = ->(msg) { puts "[enliterator:census] #{msg}" }
-    log.call("facet=#{facet}#{context ? " context=#{context.key}" : ''}#{ENV['KEY'].present? ? " key=#{ENV['KEY']}" : ''}")
+    log.call("facet=#{facet}#{context ? " #{Enliterator.log_context(context)}" : ''}#{ENV['KEY'].present? ? " key=#{ENV['KEY']}" : ''}")
     log.call("examiner tier=#{Enliterator.configuration.audit_tier || Enliterator.staffing.ladder.last} (one instrument for the whole walk)")
     log.call("visibility partition: #{Enliterator.configuration.census_visibility ? 'configured' : 'none (set config.census_visibility for the visible/withheld split)'}")
 
@@ -1054,7 +1056,7 @@ namespace :enliterator do
     if report[:error_count].positive?
       puts
       log.call("#{report[:error_count]} claims errored (walk continued):")
-      report[:errors].first(3).each { |e| log.call("  #{e}") }
+      report[:errors].first(3).each { |e| puts("  #{e}") }
     end
 
     if ENV["JSON"].present?

@@ -56,8 +56,12 @@ RSpec.describe "Enliterator contexts", type: :request do
       expect(response.body).to include(%(<option value="root" selected))
     end
 
-    it "an unknown context falls back to root instead of 500ing" do
+    it "an unknown context falls back to root instead of 500ing, and the log doesn't repeat it" do
+      lines = []
+      allow(Enliterator.logger).to receive(:warn) { |line| lines << line }
       get "/enliterator/", params: { context: "nope" }
+      expect(lines.grep(/unknown context \(length=4\)/).size).to eq(1)
+      expect(lines.join).not_to include("nope")
       expect(response).to have_http_status(:ok)
       expect(response.body).to include(%(<option value="root" selected))
     end

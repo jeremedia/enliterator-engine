@@ -81,7 +81,7 @@ module Enliterator
       render_error(message, -32602, e.message)
     rescue StandardError => e
       # The failure is the tool's, not the protocol's: actionable, no backtrace.
-      Enliterator.logger&.warn("[enliterator] mcp tool #{name} failed — #{e.class}: #{e.message}")
+      Enliterator.logger&.warn("[enliterator] mcp tool #{name} failed — #{e.class}: #{Enliterator.log_message(e)}")
       render_result(message, {
         content: [ { type: "text", text: "#{name} failed: #{e.message}" } ],
         isError: true

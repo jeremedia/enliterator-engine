@@ -439,6 +439,11 @@ module Enliterator
     # error policy strictly env-free.
     attr_accessor :error_detail
 
+    # Off by default: an error reaches the log by class and place only. A host that has to find a cause no row keeps
+    # turns this on for a while; from then on messages are logged as they are, with whatever they quote. It is
+    # separate from error_detail on purpose: showing a reader why their question failed must not write it down.
+    attr_accessor :log_error_messages
+
     # Optional host override for the auto predicate (a callable returning truthy
     # when detail should show). nil ⇒ the default env guard (Rails.env.development?).
     attr_writer :error_detail_auto
@@ -477,6 +482,7 @@ module Enliterator
       @chat_sources = nil
       @chat_attribution = nil
       @error_detail = nil
+      @log_error_messages = false
       @allow_null_llm = false
       @conversation_tier = nil
       @considerer_tier = nil
@@ -585,6 +591,24 @@ module Enliterator
     def embedder
       configuration.embedder_adapter || Adapters::Embedder::Null.new
     end
+
+    # What a log line may say about an error: where it was raised, not its message. A message can quote anything the
+    # code was handling (a database error quotes the statement, a tool's error its arguments), and a host's log is
+    # read by other people than its records. An error that knows what is safe to say answers for_log. A host that
+    # has to know more turns log_error_messages on for a while.
+    # Called inside rescue blocks, so it never raises.
+    def log_message(error)
+      return error.message.to_s if configuration.log_error_messages
+      return error.for_log.to_s if error.respond_to?(:for_log)
+
+      place = error.backtrace_locations&.first
+      place ? "at #{File.basename(place.path)}:#{place.lineno}" : "no backtrace"
+    rescue StandardError
+      "no description"
+    end
+
+    # A context for the log: its key can be a record's own title or slug, so the log gets the id.
+    def log_context(context) = context ? "context ##{context.id}" : "root"
 
     def logger
       configuration.logger

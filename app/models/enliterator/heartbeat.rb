@@ -69,7 +69,7 @@ module Enliterator
       )
       if the_plan.items.empty?
         Enliterator.logger&.info("[enliterator:pulse] nothing to pulse — no row opened " \
-                                 "(targets=#{Array(targets).size} stale=#{stale} context=#{context.inspect})")
+                                 "(targets=#{Array(targets).size} stale=#{stale} context=#{context ? "given" : "none"})")
         return nil
       end
 
@@ -220,7 +220,7 @@ module Enliterator
       rescue StoodDown => e
         # The row was reaped by another process — it already ended honestly;
         # stamping anything now would overwrite the reaper's record.
-        log("standing down: #{e.message}")
+        log("standing down: another process reaped this cycle")
         raise
       rescue => e
         # v0.41.1: transient bedrock unavailability anywhere in the cycle (expired
@@ -235,7 +235,7 @@ module Enliterator
           finalize!(counts, run_warnings)
           return self
         end
-        finalize!(counts, run_warnings, error_message: "#{e.class}: #{e.message}")
+        finalize!(counts, run_warnings, error: e)
         raise
       end
 
@@ -263,7 +263,7 @@ module Enliterator
           execute!(plan, skip_consider: skip_consider)
         end
       rescue => e
-        Enliterator.logger&.error("[enliterator:heartbeat] async cycle ##{id} died: #{e.class}: #{e.message}")
+        Enliterator.logger&.error("[enliterator:heartbeat] async cycle ##{id} died: #{e.class}: #{Enliterator.log_message(e)}")
         begin
           update_columns(finished_at: Time.current, error: "#{e.class}: #{e.message}") if reload.finished_at.nil?
         rescue StandardError
@@ -294,7 +294,7 @@ module Enliterator
     rescue => e
       # The sync must never kill the tending cycle — record and continue.
       run_warnings << "topology sync failed: #{e.class}: #{e.message}"
-      log(run_warnings.last)
+      log("topology sync failed: #{e.class}: #{Enliterator.log_message(e)}")
     end
 
     # v0.57: keep the charter's gaps honest each cycle — open a lacuna per
@@ -321,7 +321,7 @@ module Enliterator
       raise
     rescue => e
       run_warnings << "charter reconcile failed: #{e.class}: #{e.message}"
-      log(run_warnings.last)
+      log("charter reconcile failed: #{e.class}: #{Enliterator.log_message(e)}")
     end
 
     # v0.17: the per-cycle shelf-read. Time-boxed (probes are column reads —
@@ -357,7 +357,7 @@ module Enliterator
       raise if e.is_a?(StoodDown)   # a reaped row stands down, never continues
       # The survey must never kill the tending cycle — record and continue.
       run_warnings << "survey phase failed: #{e.class}: #{e.message}"
-      log(run_warnings.last)
+      log("survey phase failed: #{e.class}: #{Enliterator.log_message(e)}")
     end
 
     def work_items!(plan, counts, run_warnings)
@@ -395,7 +395,7 @@ module Enliterator
             visit = record.tend!(facet: item.facet, context: item.context,
                                  heartbeat: self, reason: item.reason)
             counts[item.reason]["succeeded"] += 1
-            log("[#{i + 1}/#{plan.items.size}] #{item.reason} #{item.lane} " \
+            log("[#{i + 1}/#{plan.items.size}] #{item.reason} #{item.log_lane} " \
                 "#{item.tendable_type}/#{item.tendable_id} tier=#{visit.tier} " \
                 "conf=#{visit.confidence} spent=#{actual_tokens_spent}/#{budget_tokens}")
           else
@@ -425,7 +425,7 @@ module Enliterator
           end
           counts[item.reason]["failed"] += 1
           total_failed += 1
-          log("[#{i + 1}/#{plan.items.size}] #{item.tendable_type}/#{item.tendable_id} FAILED #{e.class}: #{e.message}")
+          log("[#{i + 1}/#{plan.items.size}] #{item.tendable_type}/#{item.tendable_id} FAILED #{e.class}: #{Enliterator.log_message(e)}")
           succeeded = counts.values.sum { |c| c["succeeded"] + c["enqueued"] }
           if succeeded.zero? && total_failed >= EARLY_FAILURE_LIMIT
             raise "first #{EARLY_FAILURE_LIMIT} item(s) all failed (last: #{e.class}: #{e.message}) — " \
@@ -462,7 +462,7 @@ module Enliterator
         key = ctx&.key || "root"
         begin
           outcomes[key] = Enliterator::Considerer.new(context: ctx).consider!
-          log("considerer #{key}: #{outcomes[key].map { |k, v| "#{k}=#{v}" }.join(' ')}")
+          log("considerer #{Enliterator.log_context(ctx)}: #{outcomes[key].map { |k, v| "#{k}=#{v}" }.join(' ')}")
         rescue => e
           # v0.41.1: transient bedrock unavailability (expired token OR timeout)
           # holds THIS scope for the next beat — scopes already considered stay
@@ -471,7 +471,7 @@ module Enliterator
           raise if e.is_a?(StoodDown)
           raise unless Enliterator::Adapters::LLM::Bedrock.unavailable?(e)
           run_warnings << "considerer #{key}: bedrock unavailable — held for the next beat (transient; re-run `aws sso login` if SSO expired)"
-          log(run_warnings.last)
+          log("considerer #{Enliterator.log_context(ctx)}: bedrock unavailable — held for the next beat")
         end
       end
       # v-next: MERGE, not replace — pulse_synthesis! may have written
@@ -518,7 +518,7 @@ module Enliterator
       raise StoodDown, "cycle ##{id} was reaped by another process (#{reaped[0, 80]}) — standing down"
     end
 
-    def finalize!(counts, run_warnings, error_message: nil)
+    def finalize!(counts, run_warnings, error: nil)
       update!(
         finished_at:  Time.current,
         pulse_at:     Time.current,
@@ -527,11 +527,11 @@ module Enliterator
         tokens_spent: mode == "sync" ? actual_tokens
                                      : { "note" => "enqueue mode — derive via Visit.where(heartbeat_id: #{id})" },
         warnings:     Array(warnings) + run_warnings,
-        error:        error_message
+        error:        error && "#{error.class}: #{error.message}"
       )
-      log("cycle #{error_message ? 'ABORTED' : 'finished'}: " \
+      log("cycle #{error ? 'ABORTED' : 'finished'}: " \
           "#{counts.map { |r, c| "#{r}=#{c.compact.map { |k, v| "#{k}:#{v}" }.join(',')}" }.join('  ')} " \
-          "tokens=#{mode == 'sync' ? actual_tokens_spent : 'enqueued'}#{error_message ? " error=#{error_message}" : ''}")
+          "tokens=#{mode == 'sync' ? actual_tokens_spent : 'enqueued'}#{error ? " error=#{error.class}: #{Enliterator.log_message(error)}" : ''}")
     end
 
     # v-next: re-derive each touched context's syntheses at the end of a pulse.
@@ -567,12 +567,12 @@ module Enliterator
       contexts.each do |ctx|
         stand_down_check!
         outcomes[ctx.key] = cb.call(context: ctx, heartbeat: self)
-        log("pulse_synthesis #{ctx.key}: #{outcomes[ctx.key].inspect[0, 120]}")
+        log("pulse_synthesis #{Enliterator.log_context(ctx)}: #{outcomes[ctx.key].class}")
       rescue StoodDown
         raise
       rescue => e
         run_warnings << "pulse_synthesis #{ctx.key} failed: #{e.class}: #{e.message}"
-        log(run_warnings.last)
+        log("pulse_synthesis #{Enliterator.log_context(ctx)} failed: #{e.class}: #{Enliterator.log_message(e)}")
       end
       update!(considerer: (considerer || {}).merge("pulse_synthesis" => outcomes))
     end
@@ -610,7 +610,7 @@ module Enliterator
     rescue => e
       raise if e.is_a?(StoodDown)
       run_warnings << "audit repeat phase failed: #{e.class}: #{e.message}"
-      log(run_warnings.last)
+      log("audit repeat phase failed: #{e.class}: #{Enliterator.log_message(e)}")
     end
 
     # v0.86: rebuild the configured Atlas edge indexes so the first reader
@@ -619,13 +619,15 @@ module Enliterator
       return if Enliterator.configuration.atlas_warm_contexts.blank?
 
       pulse!("warm")
+      seconds = []
       Enliterator::Atlas.warm!.each do |key, outcome|
         if outcome.is_a?(String)
           run_warnings << "atlas warm #{key}: #{outcome}"
         else
-          log("atlas warm #{key}: #{outcome}s")
+          seconds << outcome
         end
       end
+      log("atlas warm: #{seconds.size} context(s) in #{seconds.sum.round(2)}s")
     end
 
     def audit_phase!(run_warnings)
@@ -646,7 +648,7 @@ module Enliterator
         outcome = begin
           examiner.examine!(claim, heartbeat: self)
         rescue => e
-          log("audit of claim ##{claim.id} FAILED #{e.class}: #{e.message}")
+          log("audit of claim ##{claim.id} FAILED #{e.class}: #{Enliterator.log_message(e)}")
           :failed
         end
         case outcome
@@ -668,7 +670,7 @@ module Enliterator
     rescue => e
       raise if e.is_a?(StoodDown)   # a reaped row stands down, never continues
       run_warnings << "audit phase failed: #{e.class}: #{e.message}"
-      log(run_warnings.last)
+      log("audit phase failed: #{e.class}: #{Enliterator.log_message(e)}")
     end
 
     def condition_untendable?(item)

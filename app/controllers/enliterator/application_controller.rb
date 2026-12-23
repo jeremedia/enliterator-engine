@@ -24,7 +24,7 @@ module Enliterator
       if ctx.nil?
         # A stale cookie or typo'd param must not 500 a surface — fall back to
         # root and say why.
-        Enliterator.logger&.warn("[enliterator] unknown context #{key.inspect} — falling back to root")
+        Enliterator.logger&.warn("[enliterator] unknown context (length=#{key.to_s.length}) — falling back to root")
         return clear_context!
       end
       cookies[CONTEXT_COOKIE] = ctx.key

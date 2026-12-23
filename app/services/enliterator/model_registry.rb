@@ -54,7 +54,7 @@ module Enliterator
         cached.is_a?(Hash) ? cached : {}
       rescue StandardError => e
         # Never let a metadata lookup break a tend (rule 3: log, don't swallow).
-        Enliterator.logger&.warn("[enliterator] model registry unavailable: #{e.class}: #{e.message[0, 160]}")
+        Enliterator.logger&.warn("[enliterator] model registry unavailable: #{e.class}: #{Enliterator.log_message(e)}")
         {}
       end
 

@@ -12,6 +12,9 @@ module Enliterator
           "#{context&.key || 'root'}/#{facet}"
         end
 
+        # The lane for the host's log: the context by its id (Enliterator.log_context).
+        def log_lane = "#{Enliterator.log_context(context)}/#{facet}"
+
         # Materialize the host record (string tendable_id cast through the
         # model's own primary key — works for bigint and uuid PKs alike).
         def record
