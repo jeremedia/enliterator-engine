@@ -430,7 +430,8 @@ module Enliterator
     # ---- v0.30 Actionable error reporting --------------------------------
 
     # 3-state switch for surfacing ACTIONABLE error detail (exception
-    # class/message, where, a remediation hint) to the chat frontend:
+    # class/message, where, a remediation hint) to the chat frontend, and an
+    # error's message to the log (otherwise the log gets its class and place):
     #   nil   = auto (on in dev — see error_detail_auto)
     #   true  = force on
     #   false = force off
@@ -586,15 +587,19 @@ module Enliterator
       configuration.embedder_adapter || Adapters::Embedder::Null.new
     end
 
-    # What a log line may say about an error: where it was raised, never its message. A message can quote anything
-    # the code was handling (a database error quotes the statement, a tool's error its arguments), and a host's log
-    # is read by other people than its records. An error that knows what is safe to say answers for_log
-    # (the adapters' format error does). The full message stays on the row that failed.
+    # What a log line may say about an error: where it was raised, not its message. A message can quote anything the
+    # code was handling (a database error quotes the statement, a tool's error its arguments), and a host's log is
+    # read by other people than its records. An error that knows what is safe to say answers for_log. A host that
+    # has to know more turns error_detail on for a while: then the message is logged as it is.
+    # Called inside rescue blocks, so it never raises.
     def log_message(error)
-      return error.for_log if error.respond_to?(:for_log)
+      return error.message.to_s if configuration.error_detail?
+      return error.for_log.to_s if error.respond_to?(:for_log)
 
       place = error.backtrace_locations&.first
       place ? "at #{File.basename(place.path)}:#{place.lineno}" : "no backtrace"
+    rescue StandardError
+      "no description"
     end
 
     def logger

@@ -7,6 +7,8 @@
 #
 #   bin/rails enliterator:tend
 #
+# Two outputs: `log` goes to the host's log and carries counts, ids and settings. `puts` goes to whoever runs the
+# task and may show a claim, a term, a name or an error's message. Keep records' text out of `log`.
 namespace :enliterator do
   desc "Enqueue tending visits for stale/untended records (per model, per facet)"
   task tend: :environment do
@@ -175,7 +177,7 @@ namespace :enliterator do
       end
       log.call("   total: #{plan.items.size} item(s), est #{plan.est_total} tokens")
       log.call("   #{plan.horizon_line}")
-      plan.warnings.each { |w| log.call("   ⚠ #{w}") }
+      plan.warnings.each { |w| puts("   ⚠ #{w}") }
       next
     end
 
@@ -189,7 +191,7 @@ namespace :enliterator do
       log.call("heartbeat ##{row.id} #{row.error ? 'ABORTED' : 'done'} — " \
                "planned #{row.planned_count}, executed #{row.executed.values.sum { |c| c.values.sum }}, " \
                "tokens #{row.tokens_spent['total'] || 'enqueued'}")
-      row.warnings.each { |w| log.call("   ⚠ #{w}") }
+      row.warnings.each { |w| puts("   ⚠ #{w}") }
     rescue Enliterator::Heartbeat::Overlap => e
       abort "[enliterator:heartbeat] REFUSED: #{e.message}"
     end
@@ -239,7 +241,7 @@ namespace :enliterator do
         log.call("pulse ##{row.id} #{row.error ? 'ABORTED' : 'done'} — " \
                  "executed #{row.executed.values.sum { |c| c.values.sum }}, " \
                  "tokens #{row.tokens_spent['total'] || 'enqueued'}")
-        row.warnings.each { |w| log.call("   ⚠ #{w}") }
+        row.warnings.each { |w| puts("   ⚠ #{w}") }
       end
     # A bad CONTEXT= (typo) or unscoped STALE= raises ArgumentError from the
     # resolver — surface it as a clean caller error, not a stack trace. `next`
@@ -368,10 +370,10 @@ namespace :enliterator do
       case outcome
       when Enliterator::Audit
         log.call("[#{i + 1}/#{sample[:claims].size}] #{outcome.verdict.upcase.ljust(13)} " \
-                 "#{claim.visit&.facet}/#{claim.key} #{claim.tendable_type}/#{claim.tendable_id}" \
+                 "#{claim.visit&.facet} claim ##{claim.id} #{claim.tendable_type}/#{claim.tendable_id}" \
                  "#{outcome.source_truncated ? ' (source truncated)' : ''}")
-        log.call("    claim: #{claim.value.is_a?(String) ? claim.value[0, 140] : claim.value.to_json[0, 140]}")
-        log.call("    examiner: #{outcome.rationale[0, 200]}")
+        puts("    claim: #{claim.value.is_a?(String) ? claim.value[0, 140] : claim.value.to_json[0, 140]}")
+        puts("    examiner: #{outcome.rationale[0, 200]}")
       when :unavailable
         abort "[enliterator:audit] examiner unavailable (Null adapter) — configure the gateway"
       else
@@ -401,7 +403,7 @@ namespace :enliterator do
     scope.group(:facet).count.sort_by { |_, n| -n }.each { |f, n| log.call("  facet #{f}: #{n}") }
     scope.group(:diagnosis).count.sort_by { |_, n| -n }.each { |d, n| log.call("  diagnosis #{d}: #{n}") }
     scope.includes(:tendable).order(detections: :desc, id: :desc).limit(50).each do |l|
-      log.call("  - #{l.facet}/#{l.key} [#{l.diagnosis}] #{l.tendable_type}/#{l.tendable_id} (×#{l.detections})")
+      puts("  - #{l.facet}/#{l.key} [#{l.diagnosis}] #{l.tendable_type}/#{l.tendable_id} (×#{l.detections})")
     end
   end
 
@@ -420,7 +422,7 @@ namespace :enliterator do
     log.call("  one-off tail:           #{m[:one_off_pct] || '—'}% (#{m[:one_off_keys]}/#{m[:distinct_keys]} keys on 1 record)")
     log.call("  biggest rings:")
     o[:rings].first(10).each do |r|
-      log.call("    #{r[:term]}: #{r[:variant_count]} variant(s)#{r[:dumping_ground] ? ' ⚠ dumping ground' : ''}")
+      puts("    #{r[:term]}: #{r[:variant_count]} variant(s)#{r[:dumping_ground] ? ' ⚠ dumping ground' : ''}")
     end
   end
 
@@ -462,7 +464,7 @@ namespace :enliterator do
       held = Enliterator::NameAuthority.where(context_id: ctx&.id, status: "held").limit(50)
       if held.any?
         log.call("held (need review — ambiguous or concatenated):")
-        held.each { |h| log.call("  - #{Array(h.variants).join(' | ')}") }
+        held.each { |h| puts("  - #{Array(h.variants).join(' | ')}") }
       end
     end
   end
@@ -1054,7 +1056,7 @@ namespace :enliterator do
     if report[:error_count].positive?
       puts
       log.call("#{report[:error_count]} claims errored (walk continued):")
-      report[:errors].first(3).each { |e| log.call("  #{e}") }
+      report[:errors].first(3).each { |e| puts("  #{e}") }
     end
 
     if ENV["JSON"].present?

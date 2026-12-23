@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 require "rails_helper"
+require "rake"
 
 # A host's log is read by other people than its records. The engine names what happened there, never a record's text.
 RSpec.describe "Enliterator.log_message" do
@@ -30,10 +31,84 @@ RSpec.describe "Enliterator.log_message" do
     expect(raises).to all(match(/Snippet: \#\{snippet\.inspect\}/))
   end
 
+  it "never raises, whatever the error is like" do
+    hook = Class.new(StandardError) { def for_log = raise("the hook broke") }
+    trace = Class.new(StandardError) { def backtrace_locations = [ Object.new ] }
+    expect(Enliterator.log_message(hook.new("LOGMARK"))).to eq("no description")
+    expect(Enliterator.log_message(trace.new("LOGMARK"))).to eq("no description")
+    unquoted = Class.new(Enliterator::Adapters::LLM::Base && Enliterator::Adapters::LLM::ResponseFormatError)
+    expect(Enliterator.log_message(unquoted.new("bad answer: LOGMARK"))).to eq("unreadable model answer")
+  end
+
+  it "gives the message to a host that turned error_detail on" do
+    Enliterator.configuration.error_detail = true
+    expect(Enliterator.log_message(StandardError.new("the reason"))).to eq("the reason")
+  ensure
+    Enliterator.configuration.error_detail = nil
+  end
+
+  # What the host's log really receives, at every severity, when the text is in the work itself.
+  describe "with a marker in the work" do
+    let(:lines) { [] }
+
+    before do
+      sink = Logger.new(StringIO.new)
+      sink.formatter = proc { |_severity, _time, _program, message| lines << message.to_s; "" }
+      Enliterator.configuration.logger = sink
+      Rails.application.load_tasks unless Rake::Task.task_defined?("enliterator:audit")
+    end
+    after { Enliterator.configuration.logger = nil }
+
+    def run_task(name)
+      Rake::Task[name].reenable
+      Rake::Task[name].invoke
+    end
+
+    it "a cycle that dies keeps the message on its row and out of the log" do
+      row, plan = Enliterator::Heartbeat.open!
+      allow(row).to receive(:sync_topology!).and_raise("LOGMARK private words")
+      expect { row.execute!(plan) }.to raise_error(/LOGMARK/)
+      expect(row.reload.error).to eq("RuntimeError: LOGMARK private words")
+      expect(lines.grep(/cycle ABORTED: .* error=RuntimeError: at /).size).to eq(1)
+      expect(lines.join).not_to include("LOGMARK")
+    end
+
+    it "a phase that fails keeps its warning on the row and out of the log" do
+      row, plan = Enliterator::Heartbeat.open!
+      allow(Enliterator::Condition).to receive(:probes_registered?).and_raise("LOGMARK private words")
+      row.execute!(plan)
+      expect(row.reload.warnings.join).to include("LOGMARK")
+      expect(lines.grep(/survey phase failed: RuntimeError: at /).size).to eq(1)
+      expect(lines.join).not_to include("LOGMARK")
+    end
+
+    it "the heartbeat task shows a row's warnings to whoever runs it, not to the log" do
+      row = Enliterator::Heartbeat.create!(started_at: Time.current, mode: "sync", warnings: [ "LOGMARK warning" ], executed: {}, tokens_spent: { "total" => 0 })
+      allow(Enliterator::Heartbeat).to receive(:beat!).and_return(row)
+      expect { run_task("enliterator:heartbeat") }.to output(/LOGMARK warning/).to_stdout
+      expect(lines.grep(/heartbeat ##{row.id} done/).size).to eq(1)
+      expect(lines.join).not_to include("LOGMARK")
+    end
+
+    it "the audit task shows claim and reason to whoever runs it, not to the log" do
+      record = Widget.create!(title: "Acme", body: "x")
+      visit = Enliterator::Visit.create!(tendable: record, facet: "summary", tier: "cheap", status: "succeeded")
+      claim = Enliterator::Claim.create!(tendable: record, visit: visit, key: "LOGMARK_key", value: "LOGMARK value", confidence: 0.9)
+      allow(Enliterator::Audit).to receive(:sample).and_return(claims: [ claim ], allocation: { "summary" => 1 })
+      allow_any_instance_of(Enliterator::Audit::Examiner).to receive(:examine!)
+        .and_return(Enliterator::Audit.new(claim: claim, verdict: "supported", rationale: "LOGMARK reason"))
+      expect { run_task("enliterator:audit") }.to output(/claim: LOGMARK value.*examiner: LOGMARK reason/m).to_stdout
+      expect(lines.grep(/SUPPORTED .*claim ##{claim.id} /).size).to eq(1)
+      expect(lines.join).not_to include("LOGMARK")
+    end
+  end
+
+  # A lint, not a proof: it finds a message printed directly. The examples above and in the chat, MCP and context
+  # specs watch the log itself. When you add a log line, print counts, ids and settings.
   # The whole engine, not a list of folders: a new file is covered the day it is written.
   describe "every log call in the engine" do
     let(:sources) do
-      Dir[Enliterator::Engine.root.join("{app,lib}/**/*.{rb,rake}")].to_h { |file| [ File.basename(file), File.read(file) ] }
+      Dir[Enliterator::Engine.root.join("{app,lib}/**/*.{rb,rake}")].to_h { |file| [ file.delete_prefix("#{Enliterator::Engine.root}/"), File.read(file) ] }
     end
 
     it "prints no error message" do
@@ -43,7 +118,7 @@ RSpec.describe "Enliterator.log_message" do
       expect(calls.size).to be > 100
       quoting = calls.select { |_, call| call.match?(/\.(?:full_)?message\b/) }
       # The stand-down is raised by the heartbeat itself and names another process, not a record.
-      expect(quoting).to eq([ [ "heartbeat.rb", 'log("standing down: #{e.message}")' ] ])
+      expect(quoting).to eq([ [ "app/models/enliterator/heartbeat.rb", 'log("standing down: #{e.message}")' ] ])
     end
 
     it "copies no warning that carries an error message" do

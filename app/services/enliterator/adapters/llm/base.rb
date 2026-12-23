@@ -11,7 +11,10 @@ module Enliterator
         # A malformed answer is quoted after this word, for the visit's own row. The log gets what stands before it.
         QUOTE = " Snippet:"
 
-        def for_log = message.to_s.split(QUOTE, 2).first.to_s
+        def for_log
+          reason, quoted = message.to_s.split(QUOTE, 2)
+          quoted ? reason : "unreadable model answer"
+        end
       end
 
       # v0.57.1: the PROVIDER-SERIALIZATION quirk, named honestly. Root cause

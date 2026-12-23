@@ -148,7 +148,7 @@ module Enliterator
 
         verdict = (result["verdict"] || result[:verdict]).to_s
         verdict = "unverifiable" unless Enliterator::Audit::VERDICTS.include?(verdict)
-        verdict = coerce_absence_verdict(verdict, truncated: truncated, key: key) if absence
+        verdict = coerce_absence_verdict(verdict, truncated: truncated, facet: facet) if absence
 
         {
           verdict:         verdict,
@@ -327,7 +327,7 @@ module Enliterator
       # the supported-side coercion, abstention accuracy is inflatable by a
       # model ignoring one instruction: the coin flip's shape, rebuilt. Mirrors
       # the off-enum house style above (unknown verdict → unverifiable).
-      def coerce_absence_verdict(verdict, truncated:, key:)
+      def coerce_absence_verdict(verdict, truncated:, facet:)
         coerced =
           if verdict == "unsupported"
             "unverifiable"
@@ -337,7 +337,7 @@ module Enliterator
         return verdict unless coerced
 
         Enliterator.configuration.logger&.info(
-          "[enliterator] event=absence_verdict_coerced key=#{key} from=#{verdict} to=#{coerced} truncated=#{truncated.inspect}"
+          "[enliterator] event=absence_verdict_coerced facet=#{facet} from=#{verdict} to=#{coerced} truncated=#{truncated.inspect}"
         )
         coerced
       end

@@ -235,7 +235,7 @@ module Enliterator
           finalize!(counts, run_warnings)
           return self
         end
-        finalize!(counts, run_warnings, error_message: "#{e.class}: #{e.message}")
+        finalize!(counts, run_warnings, error: e)
         raise
       end
 
@@ -518,7 +518,7 @@ module Enliterator
       raise StoodDown, "cycle ##{id} was reaped by another process (#{reaped[0, 80]}) — standing down"
     end
 
-    def finalize!(counts, run_warnings, error_message: nil)
+    def finalize!(counts, run_warnings, error: nil)
       update!(
         finished_at:  Time.current,
         pulse_at:     Time.current,
@@ -527,11 +527,11 @@ module Enliterator
         tokens_spent: mode == "sync" ? actual_tokens
                                      : { "note" => "enqueue mode — derive via Visit.where(heartbeat_id: #{id})" },
         warnings:     Array(warnings) + run_warnings,
-        error:        error_message
+        error:        error && "#{error.class}: #{error.message}"
       )
-      log("cycle #{error_message ? 'ABORTED' : 'finished'}: " \
+      log("cycle #{error ? 'ABORTED' : 'finished'}: " \
           "#{counts.map { |r, c| "#{r}=#{c.compact.map { |k, v| "#{k}:#{v}" }.join(',')}" }.join('  ')} " \
-          "tokens=#{mode == 'sync' ? actual_tokens_spent : 'enqueued'}#{error_message ? " error=#{error_message}" : ''}")
+          "tokens=#{mode == 'sync' ? actual_tokens_spent : 'enqueued'}#{error ? " error=#{error.class}: #{Enliterator.log_message(error)}" : ''}")
     end
 
     # v-next: re-derive each touched context's syntheses at the end of a pulse.
