@@ -398,6 +398,7 @@ Enliterator.configure do |c|
   c.queue_name      = :enliterator            # ActiveJob queue for TendingVisitJob
   c.logger          = Rails.logger            # optional; defaults to Rails.logger
   c.error_detail    = nil                     # chat error cards: nil = auto (dev only), true/false to force
+  c.log_error_messages = false                # true = the log gets errors' messages, with whatever they quote
 
   # Reference Desk (the agentic chat surface) — all opt-in; byte-identical to single-shot when off:
   c.chat_federation      = false              # agentic loop + grounded specialists (else single-shot chat)

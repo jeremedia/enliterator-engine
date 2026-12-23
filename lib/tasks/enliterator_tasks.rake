@@ -101,7 +101,7 @@ namespace :enliterator do
     abort "context #{ctx_key.inspect} not found" if ctx_key && context.nil?
 
     prog = Enliterator::Revalidation.progress(facet: facet, context: context)
-    log.call("facet=#{facet} context=#{ctx_key || 'root'} — #{prog[:revalidated]}/#{prog[:total]} revalidated, #{prog[:remaining]} remaining")
+    log.call("facet=#{facet} context=#{Enliterator.log_context(context)} — #{prog[:revalidated]}/#{prog[:total]} revalidated, #{prog[:remaining]} remaining")
 
     if dry
       log.call("DRY — no visits enqueued.")
@@ -399,7 +399,7 @@ namespace :enliterator do
     scope = Enliterator::Lacuna.open
     scope = scope.where(context_id: ctx.id) if ctx
 
-    log.call("#{scope.count} open lacuna(e)#{ctx ? " in #{ctx.key}" : ''}")
+    log.call("#{scope.count} open lacuna(e)#{ctx ? " in #{Enliterator.log_context(ctx)}" : ''}")
     scope.group(:facet).count.sort_by { |_, n| -n }.each { |f, n| log.call("  facet #{f}: #{n}") }
     scope.group(:diagnosis).count.sort_by { |_, n| -n }.each { |d, n| log.call("  diagnosis #{d}: #{n}") }
     scope.includes(:tendable).order(detections: :desc, id: :desc).limit(50).each do |l|
@@ -414,7 +414,7 @@ namespace :enliterator do
     ctx = ENV["CONTEXT"].present? ? Enliterator::Context.find_by_key!(ENV["CONTEXT"]) : nil
     o   = Enliterator::Authority.new(context: ctx).overview
     m   = o[:metrics]
-    log.call("vocabulary health#{ctx ? " in #{ctx.key}" : ''}:")
+    log.call("vocabulary health#{ctx ? " in #{Enliterator.log_context(ctx)}" : ''}:")
     log.call("  distinct proposed keys: #{m[:distinct_keys]}")
     log.call("  preferred terms:        #{m[:preferred_terms]}")
     log.call("  UF variants:            #{m[:variant_keys]}")
@@ -441,7 +441,7 @@ namespace :enliterator do
     log = ->(msg) { logger ? logger.info("[enliterator:consider] #{msg}") : puts(msg) }
     ctx = ENV["CONTEXT"].present? ? Enliterator::Context.find_by_key!(ENV["CONTEXT"]) : nil
     s = Enliterator::Considerer.new(context: ctx).consider!
-    log.call("considered #{s[:considered]}#{ctx ? " in #{ctx.key}" : ''} — auto-mapped #{s[:auto_mapped]}, " \
+    log.call("considered #{s[:considered]}#{ctx ? " in #{Enliterator.log_context(ctx)}" : ''} — auto-mapped #{s[:auto_mapped]}, " \
              "auto-rejected #{s[:auto_rejected]}, #{s[:approves_recommended]} approval(s) recommended, #{s[:held]} held")
   end
 
@@ -459,7 +459,7 @@ namespace :enliterator do
     if r[:skipped]
       log.call("skipped: #{r[:skipped]} — set config.name_authority_keys or pass KEYS=")
     else
-      log.call("reconciled #{r[:values]} name value(s)#{ctx ? " in #{ctx.key}" : ''} → " \
+      log.call("reconciled #{r[:values]} name value(s)#{ctx ? " in #{Enliterator.log_context(ctx)}" : ''} → " \
                "#{r[:auto]} authority record(s), #{r[:held]} held for review")
       held = Enliterator::NameAuthority.where(context_id: ctx&.id, status: "held").limit(50)
       if held.any?
@@ -495,7 +495,7 @@ namespace :enliterator do
                   .reject { |m| done.include?([ m.member_type, m.member_id ]) }
       members = members.first(limit) if limit
 
-      log.call("#{ctx.key} / #{facet}: tending #{members.size} member(s) (#{done.size} already done)")
+      log.call("#{Enliterator.log_context(ctx)} / #{facet}: tending #{members.size} member(s) (#{done.size} already done)")
       members.each_with_index do |m, i|
         record = m.member
         next log.call("  [#{i + 1}] #{m.member_type}/#{m.member_id} MISSING — skipped") if record.nil?
@@ -998,7 +998,7 @@ namespace :enliterator do
     abort "[enliterator:census] no context #{ENV['CONTEXT'].inspect}" if ENV["CONTEXT"].present? && context.nil?
 
     log = ->(msg) { puts "[enliterator:census] #{msg}" }
-    log.call("facet=#{facet}#{context ? " context=#{context.key}" : ''}#{ENV['KEY'].present? ? " key=#{ENV['KEY']}" : ''}")
+    log.call("facet=#{facet}#{context ? " #{Enliterator.log_context(context)}" : ''}#{ENV['KEY'].present? ? " key=#{ENV['KEY']}" : ''}")
     log.call("examiner tier=#{Enliterator.configuration.audit_tier || Enliterator.staffing.ladder.last} (one instrument for the whole walk)")
     log.call("visibility partition: #{Enliterator.configuration.census_visibility ? 'configured' : 'none (set config.census_visibility for the visible/withheld split)'}")
 

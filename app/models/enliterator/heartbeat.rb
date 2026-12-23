@@ -220,7 +220,7 @@ module Enliterator
       rescue StoodDown => e
         # The row was reaped by another process — it already ended honestly;
         # stamping anything now would overwrite the reaper's record.
-        log("standing down: #{e.message}")
+        log("standing down: another process reaped this cycle")
         raise
       rescue => e
         # v0.41.1: transient bedrock unavailability anywhere in the cycle (expired
@@ -462,7 +462,7 @@ module Enliterator
         key = ctx&.key || "root"
         begin
           outcomes[key] = Enliterator::Considerer.new(context: ctx).consider!
-          log("considerer #{key}: #{outcomes[key].map { |k, v| "#{k}=#{v}" }.join(' ')}")
+          log("considerer #{Enliterator.log_context(ctx)}: #{outcomes[key].map { |k, v| "#{k}=#{v}" }.join(' ')}")
         rescue => e
           # v0.41.1: transient bedrock unavailability (expired token OR timeout)
           # holds THIS scope for the next beat — scopes already considered stay
@@ -471,7 +471,7 @@ module Enliterator
           raise if e.is_a?(StoodDown)
           raise unless Enliterator::Adapters::LLM::Bedrock.unavailable?(e)
           run_warnings << "considerer #{key}: bedrock unavailable — held for the next beat (transient; re-run `aws sso login` if SSO expired)"
-          log(run_warnings.last)
+          log("considerer #{Enliterator.log_context(ctx)}: bedrock unavailable — held for the next beat")
         end
       end
       # v-next: MERGE, not replace — pulse_synthesis! may have written
@@ -567,12 +567,12 @@ module Enliterator
       contexts.each do |ctx|
         stand_down_check!
         outcomes[ctx.key] = cb.call(context: ctx, heartbeat: self)
-        log("pulse_synthesis #{ctx.key}: #{outcomes[ctx.key].class}")
+        log("pulse_synthesis #{Enliterator.log_context(ctx)}: #{outcomes[ctx.key].class}")
       rescue StoodDown
         raise
       rescue => e
         run_warnings << "pulse_synthesis #{ctx.key} failed: #{e.class}: #{e.message}"
-        log("pulse_synthesis #{ctx.key} failed: #{e.class}: #{Enliterator.log_message(e)}")
+        log("pulse_synthesis #{Enliterator.log_context(ctx)} failed: #{e.class}: #{Enliterator.log_message(e)}")
       end
       update!(considerer: (considerer || {}).merge("pulse_synthesis" => outcomes))
     end
@@ -619,13 +619,15 @@ module Enliterator
       return if Enliterator.configuration.atlas_warm_contexts.blank?
 
       pulse!("warm")
+      seconds = []
       Enliterator::Atlas.warm!.each do |key, outcome|
         if outcome.is_a?(String)
           run_warnings << "atlas warm #{key}: #{outcome}"
         else
-          log("atlas warm #{key}: #{outcome}s")
+          seconds << outcome
         end
       end
+      log("atlas warm: #{seconds.size} context(s) in #{seconds.sum.round(2)}s")
     end
 
     def audit_phase!(run_warnings)

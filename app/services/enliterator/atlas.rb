@@ -197,7 +197,7 @@ module Enliterator
           edge_index(context: ctx)
           out[key] = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).round(2)
         rescue => e
-          Enliterator.logger&.warn("[enliterator] atlas warm #{key} failed: #{e.class}: #{Enliterator.log_message(e)}")
+          Enliterator.logger&.warn("[enliterator] atlas warm #{Enliterator.log_context(ctx)} failed: #{e.class}: #{Enliterator.log_message(e)}")
           out[key] = "failed: #{e.class}"
         end
       end
@@ -211,7 +211,7 @@ module Enliterator
       Array(contexts).map(&:to_s).uniq.filter_map { |k|
         next :root if k == "root"
         Enliterator::Context.find_by(key: k).tap do |c|
-          Enliterator.logger&.warn("[enliterator] atlas warm: unknown context #{k.inspect} — skipped") unless c
+          Enliterator.logger&.warn("[enliterator] atlas warm: unknown context (length=#{k.length}) — skipped") unless c
         end
       }.map { |c| c == :root ? nil : c }
     end

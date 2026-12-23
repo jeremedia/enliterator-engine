@@ -40,11 +40,17 @@ RSpec.describe "Enliterator.log_message" do
     expect(Enliterator.log_message(unquoted.new("bad answer: LOGMARK"))).to eq("unreadable model answer")
   end
 
-  it "gives the message to a host that turned error_detail on" do
-    Enliterator.configuration.error_detail = true
+  it "keeps the message out whatever the chat's error_detail says; only log_error_messages brings it back" do
+    [ nil, true, false ].each do |detail|
+      Enliterator.configuration.error_detail = detail
+      expect(Enliterator.log_message(StandardError.new("LOGMARK"))).to eq("no backtrace")
+    end
+    expect(Enliterator::Configuration.new.log_error_messages).to be(false)
+    Enliterator.configuration.log_error_messages = true
     expect(Enliterator.log_message(StandardError.new("the reason"))).to eq("the reason")
   ensure
     Enliterator.configuration.error_detail = nil
+    Enliterator.configuration.log_error_messages = false
   end
 
   # What the host's log really receives, at every severity, when the text is in the work itself.
@@ -82,6 +88,34 @@ RSpec.describe "Enliterator.log_message" do
       expect(lines.join).not_to include("LOGMARK")
     end
 
+    it "a cycle that was reaped says so without repeating the error stored on its row" do
+      row, plan = Enliterator::Heartbeat.open!
+      row.update_columns(error: "RuntimeError: LOGMARK private words")
+      allow(Enliterator).to receive(:llm).and_return(double(converse_with_tools: nil))
+      allow(row).to receive(:sync_topology!) { row.send(:stand_down_check!) }
+      expect { row.execute!(plan) }.to raise_error(Enliterator::Heartbeat::StoodDown)
+      expect(lines.grep(/standing down: another process reaped this cycle/).size).to eq(1)
+      expect(lines.join).not_to include("LOGMARK")
+    end
+
+    it "names a context by its id: a key made from a record can be its title" do
+      context = Enliterator::Context.create!(key: "logmark-private-title", name: "LOGMARK private title")
+      row, = Enliterator::Heartbeat.open!
+      Enliterator.configuration.pulse_synthesis = ->(context:, heartbeat:) { raise "LOGMARK" if heartbeat.nil?; { "done" => 1 } }
+      row.send(:pulse_synthesis!, double(pulse_contexts: [ context ]), []) if row.update_columns(trigger: "pulse")
+      Enliterator.configuration.atlas_warm_contexts = [ context.key, "logmark-unknown" ]
+      row.send(:warm_phase!, [])
+      ENV["CONTEXT"] = context.key
+      expect { run_task("enliterator:lacunae") }.not_to raise_error
+      expect(lines.grep(/pulse_synthesis context ##{context.id}: Hash/).size).to eq(1)
+      expect(lines.grep(/open lacuna\(e\) in context ##{context.id}/).size).to eq(1)
+      expect(lines.join.downcase).not_to include("logmark")
+    ensure
+      ENV.delete("CONTEXT")
+      Enliterator.configuration.pulse_synthesis = nil
+      Enliterator.configuration.atlas_warm_contexts = nil
+    end
+
     it "the heartbeat task shows a row's warnings to whoever runs it, not to the log" do
       row = Enliterator::Heartbeat.create!(started_at: Time.current, mode: "sync", warnings: [ "LOGMARK warning" ], executed: {}, tokens_spent: { "total" => 0 })
       allow(Enliterator::Heartbeat).to receive(:beat!).and_return(row)
@@ -117,8 +151,7 @@ RSpec.describe "Enliterator.log_message" do
       end
       expect(calls.size).to be > 100
       quoting = calls.select { |_, call| call.match?(/\.(?:full_)?message\b/) }
-      # The stand-down is raised by the heartbeat itself and names another process, not a record.
-      expect(quoting).to eq([ [ "app/models/enliterator/heartbeat.rb", 'log("standing down: #{e.message}")' ] ])
+      expect(quoting).to be_empty
     end
 
     it "copies no warning that carries an error message" do
