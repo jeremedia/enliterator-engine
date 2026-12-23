@@ -58,7 +58,7 @@ module Enliterator
           execute!
         end
       rescue => e
-        Enliterator.logger&.error("[enliterator:considerer] async run ##{id} died: #{e.class}: #{e.message}")
+        Enliterator.logger&.error("[enliterator:considerer] async run ##{id} died: #{e.class}: #{Enliterator.log_message(e)}")
         begin
           update_columns(finished_at: Time.current, status: "error",
                          error: "#{e.class}: #{e.message}") if reload.finished_at.nil?

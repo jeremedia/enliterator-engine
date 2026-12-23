@@ -56,7 +56,7 @@ module Enliterator
           return klass.name if Enliterator.tendable_type?(klass)
 
           Enliterator.logger&.info(
-            "[enliterator] search: ignoring unknown type filter #{type.inspect} " \
+            "[enliterator] search: ignoring an unknown type filter (#{type.to_s.length} characters) " \
             "(not a tended type) — searching unfiltered")
           nil
         end

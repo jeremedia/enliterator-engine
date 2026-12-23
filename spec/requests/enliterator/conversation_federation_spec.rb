@@ -188,9 +188,11 @@ RSpec.describe "Conversation federation", type: :request do
     allow(Enliterator).to receive(:llm).and_return(llm_double)
     Enliterator::Chat.register(name: "F", grounding: nil, system_prompt: "p",
                                tools: %w[search], tier: "cheap")
-    allow(Enliterator.logger).to receive(:info)
-    post "/enliterator/chat/stream", params: { question: "hi", from_followup: "1" }
-    expect(Enliterator.logger).to have_received(:info).with(/followup_click/).at_least(:once)
+    lines = []
+    allow(Enliterator.logger).to receive(:info) { |line| lines << line }
+    post "/enliterator/chat/stream", params: { question: "LOGMARK what does my draft say", from_followup: "1" }
+    expect(lines.grep(/followup_click length=30/).size).to eq(1)
+    expect(lines.grep(/\[enliterator\].*LOGMARK/)).to be_empty, "the engine quoted a reader's question in the host's log"
   ensure
     Enliterator.configuration.chat_followups = nil
   end

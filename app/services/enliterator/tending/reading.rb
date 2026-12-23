@@ -70,7 +70,7 @@ module Enliterator
               failed += 1
               Enliterator.logger&.warn(
                 "[enliterator] reading: part #{part.ordinal} of " \
-                "#{@record.class.name}/#{@record.id} failed — #{e.class}: #{e.message}"
+                "#{@record.class.name}/#{@record.id} failed — #{e.class}: #{Enliterator.log_message(e)}"
               )
               # Nothing read yet and three straight failures = misconfiguration,
               # not bad luck (the heartbeat's early-abort rule). Stop spending.
@@ -100,7 +100,7 @@ module Enliterator
           failed += 1
           Enliterator.logger&.warn(
             "[enliterator] reading: synthesis #{facet} on " \
-            "#{@record.class.name}/#{@record.id} failed — #{e.class}: #{e.message}"
+            "#{@record.class.name}/#{@record.id} failed — #{e.class}: #{Enliterator.log_message(e)}"
           )
         end
 
@@ -162,7 +162,7 @@ module Enliterator
           rescue StandardError => e
             Enliterator.logger&.warn(
               "[enliterator] part embedding failed for Part/#{part.id} — " \
-              "#{e.class}: #{e.message} — continuing the reading"
+              "#{e.class}: #{Enliterator.log_message(e)} — continuing the reading"
             )
             nil
           end

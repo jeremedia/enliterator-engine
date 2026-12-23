@@ -263,7 +263,7 @@ module Enliterator
           execute!(plan, skip_consider: skip_consider)
         end
       rescue => e
-        Enliterator.logger&.error("[enliterator:heartbeat] async cycle ##{id} died: #{e.class}: #{e.message}")
+        Enliterator.logger&.error("[enliterator:heartbeat] async cycle ##{id} died: #{e.class}: #{Enliterator.log_message(e)}")
         begin
           update_columns(finished_at: Time.current, error: "#{e.class}: #{e.message}") if reload.finished_at.nil?
         rescue StandardError

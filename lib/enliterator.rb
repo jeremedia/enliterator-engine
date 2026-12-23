@@ -586,6 +586,12 @@ module Enliterator
       configuration.embedder_adapter || Adapters::Embedder::Null.new
     end
 
+    # An error for the log. A malformed model answer is quoted in its message (after " Snippet:") for the visit's own
+    # row; the host's log is read by other people and must not hold a record's text.
+    def log_message(error)
+      error.message.to_s.split(Enliterator::Adapters::LLM::ResponseFormatError::QUOTE, 2).first.to_s
+    end
+
     def logger
       configuration.logger
     end

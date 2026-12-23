@@ -134,7 +134,7 @@ module Enliterator
             attempts += 1
             if attempts <= SERIALIZATION_RETRIES
               Enliterator.logger&.warn(
-                "[enliterator] provider-serialization quirk on #{facet} (attempt #{attempts}/#{SERIALIZATION_RETRIES}) — re-asking: #{e.message[0, 120]}"
+                "[enliterator] provider-serialization quirk on #{facet} (attempt #{attempts}/#{SERIALIZATION_RETRIES}) — re-asking: #{Enliterator.log_message(e)[0, 160]}"
               )
               retry
             end

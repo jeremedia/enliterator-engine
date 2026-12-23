@@ -25,7 +25,8 @@ module Enliterator
       response.headers["X-Accel-Buffering"] = "no" # disable proxy buffering (nginx/Caddy)
 
       if Enliterator.configuration.chat_followups && params[:from_followup].present?
-        Enliterator.logger&.info("[enliterator] followup_click q=#{params[:question].to_s[0, 80].inspect}")
+        # Counted, never quoted: a host's own parameter filter doesn't reach this line.
+        Enliterator.logger&.info("[enliterator] followup_click length=#{params[:question].to_s.length}")
       end
 
       if Enliterator.configuration.chat_federation

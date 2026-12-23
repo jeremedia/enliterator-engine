@@ -70,7 +70,7 @@ module Enliterator
             emit(:error, Enliterator::Chat::ErrorReport.build(
               e, where: { stage: "model call", agent: @agent.name, tier: @agent.tier },
               detail: @error_detail, message: "I hit an error reaching the model — please try again."))
-            Enliterator.logger&.warn("[enliterator] chat loop model error: #{e.class}: #{e.message}")
+            Enliterator.logger&.warn("[enliterator] chat loop model error: #{e.class}: #{Enliterator.log_message(e)}")
             break
           end
           if turn.tool_calls.empty?
@@ -257,12 +257,13 @@ module Enliterator
       # raw tail still rides in the :token stream — the client strips it for display;
       # this event is the authoritative button source. Always log the outcome so the
       # experiment can measure emission reliability (rule 3: emitted=false is logged too).
+      # Counts and lengths only: the questions are made from the answer, so they say what a reader asked about.
       def emit_followups(text)
         items = Enliterator::Chat::Followups.parse(text)
         emit(:followups, items: items) if items.any?
         Enliterator.logger&.info(
           "[enliterator] followups agent=#{@agent.name} emitted=#{items.any?} " \
-          "count=#{items.size} items=#{items.inspect}")
+          "count=#{items.size} lengths=#{items.map { |item| item.to_s.length }.inspect}")
       end
 
       def emit(event, data) = @sink.call(event, data)

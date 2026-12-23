@@ -159,6 +159,18 @@ RSpec.describe Enliterator::Chat::Loop do
       expect(events.map(&:first)).not_to include(:followups)
     end
 
+    it "logs how many follow-ups there were and how long, never what they say" do
+      Enliterator.configuration.chat_followups = true
+      lines = []
+      allow(Enliterator.logger).to receive(:info) { |line| lines << line }
+      run(ScriptedLLM.new("Answer.\n%%FOLLOWUPS%%\nLOGMARK one?\nLOGMARK longer two?"))
+      expect(events.find { |e, _| e == :followups }.last[:items].join).to include("LOGMARK")
+      expect(lines.grep(/followups agent=F emitted=true count=2 lengths=\[12, 19\]/).size).to eq(1)
+      expect(lines.join).not_to include("LOGMARK")
+    ensure
+      Enliterator.configuration.chat_followups = nil
+    end
+
     it "with the flag ON but the model omits the block, emits NO :followups" do
       Enliterator.configuration.chat_followups = true
       llm = fake_llm("A plain answer with no block.")
