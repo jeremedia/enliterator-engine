@@ -194,7 +194,20 @@ namespace :enliterator do
       row.warnings.each { |w| puts("   ⚠ #{w}") }
     rescue Enliterator::Heartbeat::Overlap => e
       abort "[enliterator:heartbeat] REFUSED: #{e.message}"
+    rescue Enliterator::Heartbeat::Blocked => e
+      # A paused key is a known state, not a crash: log loud, exit 0 so the timer
+      # unit stays green and the next beat probes on schedule.
+      msg = "[enliterator:heartbeat] BLOCKED: #{e.message}"
+      logger ? logger.warn(msg) : warn(msg)
     end
+  end
+
+  desc "Close the gateway-budget circuit by hand (after the key's budget is raised or has reset); the next call is the probe"
+  task "gateway_budget:clear" => :environment do
+    was = Enliterator::GatewayBudget.blocked?
+    Enliterator::GatewayBudget.clear!
+    puts(was ? "[enliterator] gateway budget circuit CLEARED; the next call is the probe" :
+               "[enliterator] gateway budget circuit was not open")
   end
 
   # Usage:

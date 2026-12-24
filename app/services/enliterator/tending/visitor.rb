@@ -974,6 +974,7 @@ module Enliterator
           finished_at: Time.current,
           updated_at:  Time.current
         )
+        Enliterator::GatewayBudget.note_refusal!(error)
         log_event("fail", visit_id: visit.id, facet: facet, tier: visit.tier,
                           status: status, error: Enliterator.log_message(error))
       end

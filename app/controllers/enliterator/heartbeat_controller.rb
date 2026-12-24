@@ -57,7 +57,7 @@ module Enliterator
       end
       flash[:notice] = notice
       redirect_to heartbeat_path
-    rescue Enliterator::Heartbeat::Overlap => e
+    rescue Enliterator::Heartbeat::Overlap, Enliterator::Heartbeat::Blocked => e
       flash[:alert] = e.message
       redirect_to heartbeat_path
     end
@@ -80,7 +80,7 @@ module Enliterator
         {
           id: v.id, facet: v.facet, context_key: v.context&.key || "root",
           tendable: "#{v.tendable_type}/#{v.tendable_id}", tier: v.tier,
-          confidence: v.confidence, status: v.status, applied: v.applied,
+          confidence: v.confidence, status: v.status, applied: v.applied, error: (v.status == "deferred" ? v.error.to_s.truncate(120) : nil),
           reason: v.reason, tokens: v.tokens.is_a?(Hash) ? v.tokens["total"].to_i : 0,
           at: v.created_at.iso8601,
           # v0.23: pre-formatted in the APP zone — the browser's system zone

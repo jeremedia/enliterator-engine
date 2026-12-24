@@ -187,4 +187,16 @@ RSpec.describe "Enliterator heartbeat page", type: :request do
       expect(p["considerer"]).to include("root")
     end
   end
+
+  describe "POST /enliterator/heartbeat/beat while the gateway budget is spent (v0.90.2)" do
+    it "shows the reason and opens no cycle, instead of a 500" do
+      ctx = Enliterator::Context.create!(key: "bx", name: "BX")
+      Widget.create!(title: "w", body: "b").place_in_context!(ctx).then { }
+      Enliterator::Visit.create!(tendable: Widget.first, facet: "f", context: ctx, status: "deferred",
+                                 error: "litellm.BudgetExceededError: Budget has been exceeded!")
+      expect { post "/enliterator/heartbeat/beat" }.not_to change { Enliterator::Heartbeat.count }
+      expect(response).to redirect_to("/enliterator/heartbeat")
+      expect(flash[:alert]).to match(/budget exhausted/)
+    end
+  end
 end

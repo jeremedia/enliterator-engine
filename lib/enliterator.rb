@@ -103,6 +103,11 @@ module Enliterator
     # from the ledger's by_tier + Spend's price_map).
     attr_accessor :heartbeat_budget_tokens
 
+    # v0.90.2: optional callable, fired ONCE when the gateway key's budget first
+    # refuses a call (see Enliterator::GatewayBudget). Receives a message String.
+    # The host decides where it goes (Slack, a ticket, a log line). nil = log only.
+    attr_accessor :on_gateway_blocked
+
     # The fraction of the budget reserved for CHANGE-TRIGGERED re-tends
     # (source-change → neighborhood → vocabulary, in that order). Unused change
     # budget spills to the frontier; the stale sweep gets only what's left.

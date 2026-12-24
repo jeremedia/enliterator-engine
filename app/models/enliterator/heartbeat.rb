@@ -23,6 +23,11 @@ module Enliterator
     # the instrument exists to prevent. Pass force: true to override.
     class Overlap < StandardError; end
 
+    # v0.90.2: the gateway key's budget is spent and the last refusal is younger
+    # than GatewayBudget::PROBE_INTERVAL. No cycle opens (no row, no plan, no
+    # calls); the rake task logs it and exits clean. FORCE=1 overrides.
+    class Blocked < StandardError; end
+
     # v0.23: raised inside a cycle's own loops when its row has been reaped
     # by another process — the zombie case: a gracefully-draining old server
     # process whose thread keeps tending after a reaper declared it dead.
@@ -96,6 +101,15 @@ module Enliterator
     def self.open!(mode: :sync, budget: nil, force: false, plan: nil)
       mode = mode.to_s
       raise ArgumentError, "mode must be one of #{MODES.join('/')}" unless MODES.include?(mode)
+
+      if force
+        # A forced beat IS the probe: close the circuit so the Guard lets the calls
+        # through. If the key is still spent, the first refusal re-opens it.
+        Enliterator::GatewayBudget.clear!
+      elsif Enliterator::GatewayBudget.blocked?
+        raise Blocked, "gateway budget exhausted (#{Enliterator::GatewayBudget.when_clause}); " \
+                       "FORCE=1 or `rake enliterator:gateway_budget:clear` closes the circuit once the budget is raised"
+      end
 
       transaction do
         connection.execute("SELECT pg_advisory_xact_lock(hashtext('enliterator_heartbeat'))")
@@ -208,13 +222,28 @@ module Enliterator
         sync_topology!(run_warnings)     # gates + pulses INTERNALLY — no topology ⇒ no phase ⇒ trace byte-identical
         reconcile_charter!(run_warnings) # same discipline: no collection_tendable ⇒ no phase
         pulse!("survey")      ; survey_phase!(run_warnings)
+        @budget_stopped = false
         pulse!("work")        ; work_items!(plan, counts, run_warnings)
-        pulse_synthesis!(plan, run_warnings)   # v-next: gated — pulse rows with a hook only
-        pulse!("considerer")  ; consider!(run_warnings) unless skip_consider
-        pulse!("conservator") ; conserve! unless skip_consider
-        pulse!("audit")       ; audit_phase!(run_warnings)
-        repeat_phase!(run_warnings)      # v0.88: gated + pulses internally — 0 ⇒ trace byte-identical
-        warm_phase!(run_warnings)        # v0.86: gated + pulses internally — unconfigured ⇒ trace byte-identical
+        if @budget_stopped
+          # v0.90.2: every later phase calls the same refused gateway key (consider
+          # decides, conserve, audit, repeat, warm, synthesis). A prod-shaped probe
+          # beat made 1 tend + 4 decide refusals without this. Go straight to finalize.
+          run_warnings << "gateway budget exhausted — considerer, conservator, audit, repeat, warm and " \
+                          "synthesis skipped this beat"
+          log(run_warnings.last)
+        else
+          pulse_synthesis!(plan, run_warnings)   # v-next: gated — pulse rows with a hook only
+          pulse!("considerer")  ; consider!(run_warnings) unless skip_consider
+          if @budget_stopped
+            run_warnings << "gateway budget exhausted in the considerer — conservator, audit, repeat and warm skipped this beat"
+            log(run_warnings.last)
+          else
+            pulse!("conservator") ; conserve! unless skip_consider
+            pulse!("audit")       ; audit_phase!(run_warnings)
+            repeat_phase!(run_warnings)      # v0.88: gated + pulses internally — 0 ⇒ trace byte-identical
+            warm_phase!(run_warnings)        # v0.86: gated + pulses internally — unconfigured ⇒ trace byte-identical
+          end
+        end
         pulse!("finalize")
         drain_deficit_check!(run_warnings) if mode == "enqueue"
       rescue StoodDown => e
@@ -228,6 +257,13 @@ module Enliterator
         # error stamp, no re-raise, exit 0) so the deferred work simply resumes on
         # the next beat. This is the backstop; the phases defer in place where they
         # can (work_items!, consider!). Every other error stays fatal as before.
+        if Enliterator::GatewayBudget.exhausted?(e)
+          run_warnings << "gateway budget exhausted mid-cycle — finished early; beats pause, then probe " \
+                          "every #{Enliterator::GatewayBudget::PROBE_INTERVAL.inspect} (this is spend, not SSO)"
+          log(run_warnings.last)
+          finalize!(counts, run_warnings)
+          return self
+        end
         if Enliterator::Adapters::LLM::Bedrock.unavailable?(e)
           run_warnings << "bedrock unavailable mid-cycle — finished early; deferred work resumes " \
                           "on the next beat (transient; re-run `aws sso login` if SSO expired)"
@@ -417,6 +453,21 @@ module Enliterator
           # The "deferred" tally is added LAZILY (only on a real deferral) so a
           # cycle with none is byte-identical, and a deferral never counts toward
           # total_failed — a transient outage cannot trip the abort below.
+          if Enliterator::GatewayBudget.exhausted?(e)
+            # v0.90.2: a spent key refuses EVERY item, so stop at the first. Without
+            # this a deferral (which never counts toward EARLY_FAILURE_LIMIT) let
+            # one probe beat spend a refusal on the whole plan.
+            counts[item.reason]["deferred"] = counts[item.reason].fetch("deferred", 0) + 1
+            left = plan.items.size - i - 1
+            run_warnings << "gateway budget exhausted — stopped at item #{i + 1}; #{left} more left " \
+                            "for a later beat (beats pause, then probe every " \
+                            "#{Enliterator::GatewayBudget::PROBE_INTERVAL.inspect})"
+            log(run_warnings.last)
+            bedrock_deferred = 0
+            Enliterator::GatewayBudget.note_refusal!(e)
+            @budget_stopped = true
+            break
+          end
           if Enliterator::Adapters::LLM::Bedrock.unavailable?(e)
             counts[item.reason]["deferred"] = counts[item.reason].fetch("deferred", 0) + 1
             bedrock_deferred += 1
@@ -470,6 +521,13 @@ module Enliterator
           # Any other error is a real fault and still propagates to the fatal path.
           raise if e.is_a?(StoodDown)
           raise unless Enliterator::Adapters::LLM::Bedrock.unavailable?(e)
+          if Enliterator::GatewayBudget.exhausted?(e)
+            Enliterator::GatewayBudget.note_refusal!(e)   # no-op when the adapter seam already did
+            @budget_stopped = true
+            run_warnings << "considerer #{key}: gateway budget exhausted — held; remaining scopes skipped (spend, not SSO)"
+            log(run_warnings.last)
+            break
+          end
           run_warnings << "considerer #{key}: bedrock unavailable — held for the next beat (transient; re-run `aws sso login` if SSO expired)"
           log("considerer #{Enliterator.log_context(ctx)}: bedrock unavailable — held for the next beat")
         end
