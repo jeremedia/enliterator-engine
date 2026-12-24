@@ -8,12 +8,17 @@ require_relative "lib/enliterator/release_check"
 
 # The release is Enliterator::VERSION (option A, hub ledger 1e2df0). `rake release`
 # tags "v#{VERSION}" and pushes it; this guard runs before the tag is cut.
-desc "Refuse a release unless lib/enliterator/version.rb names a new one"
+desc "Refuse a release unless VERSION is new on the remote and main is checked out"
 task "release:version_check" do
-  tags = `git tag --list "v*"`.split
-  abort "release:version_check: could not list git tags" unless $?.success?
+  listing = `git ls-remote --tags --heads origin`
+  abort "release:version_check: could not read the remote's tags and branches" unless $?.success?
 
-  problems = Enliterator::ReleaseCheck.problems(version: Enliterator::VERSION, tags: tags)
+  remote_main = listing[%r{^(\h+)\trefs/heads/main$}, 1]
+  problems = Enliterator::ReleaseCheck.problems(version: Enliterator::VERSION, tags: Enliterator::ReleaseCheck.remote_tags(listing)) +
+    Enliterator::ReleaseCheck.place_problems(
+      branch: `git branch --show-current`.strip, remote_main: remote_main,
+      contains_remote_main: !remote_main.nil? && system("git", "merge-base", "--is-ancestor", remote_main, "HEAD", err: File::NULL) == true
+    )
   abort problems.map { |p| "release:version_check: #{p}" }.join("\n") if problems.any?
   puts "release:version_check: v#{Enliterator::VERSION} is a new release"
 end

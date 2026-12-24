@@ -28,6 +28,37 @@ RSpec.describe Enliterator::ReleaseCheck do
     expect(described_class.problems(version: "0.1.0", tags: %w[not-a-release vnext])).to eq([])
   end
 
+  it "refuses a prerelease VERSION, tagged or not: release tags are numbers only" do
+    expect(described_class.problems(version: "0.91.0.pre", tags: tags).first).to include("not a release number")
+    expect(described_class.problems(version: "0.90.4.pre", tags: %w[v0.90.4.pre]).first).to include("not a release number")
+  end
+
+  it "reads the tags the REMOTE lists, peeled entries included" do
+    listing = "aaa\trefs/tags/v0.90\nbbb\trefs/tags/v0.90^{}\nccc\trefs/tags/v0.90.1\nddd\trefs/tags/not-a-release\n"
+    expect(described_class.remote_tags(listing)).to eq(%w[v0.90 v0.90.1 not-a-release])
+  end
+
+  describe "the place a release may be cut from" do
+    let(:good) { { branch: "main", remote_main: "abc123", contains_remote_main: true } }
+
+    it "passes main when it contains the remote's main" do
+      expect(described_class.place_problems(**good)).to eq([])
+    end
+
+    it "refuses any other branch, and a detached HEAD" do
+      expect(described_class.place_problems(**good, branch: "feature").first).to include("only from main")
+      expect(described_class.place_problems(**good, branch: "").first).to include("only from main")
+    end
+
+    it "refuses when the remote has no main to compare with" do
+      expect(described_class.place_problems(**good, remote_main: nil).first).to include("could not be read")
+    end
+
+    it "refuses a main that lacks commits the remote has" do
+      expect(described_class.place_problems(**good, contains_remote_main: false).first).to include("does not contain")
+    end
+  end
+
   it "refuses an invalid VERSION" do
     expect(described_class.problems(version: "next", tags: tags).first).to include("not a valid version")
   end

@@ -8,7 +8,10 @@ module Enliterator
   # pushes anyway — an unbumped VERSION would ship a commit no tag names, which is
   # how every tag through v0.90.1 came to carry "0.1.0". This refuses that instead.
   module ReleaseCheck
-    TAG_RX = /\Av(\d+(?:\.\d+)*)\z/
+    # One grammar for VERSION and the release tags: numbers only, so a prerelease
+    # tag can never exist unseen by this check.
+    NUMBER_RX = /\A\d+(?:\.\d+)*\z/
+    TAG_RX    = /\Av(\d+(?:\.\d+)*)\z/
 
     module_function
 
@@ -17,6 +20,9 @@ module Enliterator
     def problems(version:, tags:)
       unless Gem::Version.correct?(version)
         return [ "VERSION #{version.inspect} is not a valid version (lib/enliterator/version.rb)" ]
+      end
+      unless version.match?(NUMBER_RX)
+        return [ "VERSION #{version.inspect} is not a release number (numbers and dots only, no prerelease)" ]
       end
 
       current  = Gem::Version.new(version)
@@ -30,6 +36,22 @@ module Enliterator
       else
         []
       end
+    end
+
+    # Tag names out of `git ls-remote --tags`. The remote's list, not the checkout's:
+    # a clone that never fetched a tag would approve its number a second time.
+    def remote_tags(listing)
+      listing.lines.filter_map { |line| line[%r{\trefs/tags/(\S+?)(?:\^\{\})?$}, 1] }.uniq
+    end
+
+    # Problems with the place a release is cut from. `rake release` pushes the branch
+    # that is checked out, so only main may be, and it must hold all the remote has.
+    def place_problems(branch:, remote_main:, contains_remote_main:)
+      return [ "releases are cut only from main, not from #{branch.empty? ? 'a detached HEAD' : branch}" ] unless branch == "main"
+      return [ "the remote's main could not be read" ] if remote_main.nil?
+      return [ "main does not contain the remote's main (#{remote_main[0, 7]}); fetch and merge first" ] unless contains_remote_main
+
+      []
     end
   end
 end
