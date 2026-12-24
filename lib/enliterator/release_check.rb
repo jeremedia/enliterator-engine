@@ -3,10 +3,11 @@
 module Enliterator
   # The release guard behind `rake release` (engine Rakefile only; hosts never load
   # this file). Enliterator::VERSION is the single source of the release, so a
-  # release may only be cut once VERSION names a new one. Bundler's own
-  # `release:source_control_push` SKIPS tagging when the tag already exists and
-  # pushes anyway — an unbumped VERSION would ship a commit no tag names, which is
-  # how every tag through v0.90.1 came to carry "0.1.0". This refuses that instead.
+  # release may only be cut once VERSION names a new one. When the tag already
+  # exists, Bundler's `release:source_control_push` skips the tag AND the push and
+  # still ends without an error: the release looks done, and nothing went out.
+  # This stops with the reason instead. (Tags through v0.90.2 all carry VERSION
+  # "0.1.0", so this task did not make them.)
   module ReleaseCheck
     # One grammar for VERSION and the release tags: numbers only, so a prerelease
     # tag can never exist unseen by this check.
@@ -43,6 +44,11 @@ module Enliterator
     def remote_tags(listing)
       listing.lines.filter_map { |line| line[%r{\trefs/tags/(\S+?)(?:\^\{\})?$}, 1] }.uniq
     end
+
+    # Every tag that counts: the remote's AND the checkout's. A local tag that was
+    # never pushed matters too: Bundler finds it and skips the release without an
+    # error, and a later `git push --tags` would publish whatever commit it is on.
+    def known_tags(remote_listing:, local_listing:) = remote_tags(remote_listing) | local_listing.split
 
     # Problems with the place a release is cut from. `rake release` pushes the branch
     # that is checked out, so only main may be, and it must hold all the remote has.

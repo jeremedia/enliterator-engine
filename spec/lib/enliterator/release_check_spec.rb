@@ -38,6 +38,18 @@ RSpec.describe Enliterator::ReleaseCheck do
     expect(described_class.remote_tags(listing)).to eq(%w[v0.90 v0.90.1 not-a-release])
   end
 
+  it "refuses a number that only a LOCAL tag holds: Bundler would skip the release without an error" do
+    remote = "aaa\trefs/heads/main\nbbb\trefs/tags/v0.90.2\n"
+    known  = described_class.known_tags(remote_listing: remote, local_listing: "v0.90.2\nv0.90.3\n")
+    expect(known).to eq(%w[v0.90.2 v0.90.3])
+    expect(described_class.problems(version: "0.90.3", tags: known).first).to include("already tagged")
+  end
+
+  it "still refuses a number that only the REMOTE holds" do
+    known = described_class.known_tags(remote_listing: "bbb\trefs/tags/v0.90.3\n", local_listing: "")
+    expect(described_class.problems(version: "0.90.3", tags: known).first).to include("already tagged")
+  end
+
   describe "the place a release may be cut from" do
     let(:good) { { branch: "main", remote_main: "abc123", contains_remote_main: true } }
 
