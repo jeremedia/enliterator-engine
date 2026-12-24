@@ -114,6 +114,24 @@ RSpec.describe Enliterator::GatewayBudget do
       expect { described_class.note_refusal!(RuntimeError.new(budget)) }.not_to raise_error
     end
 
+    it "gives the gateway's own words to the host's hook and never to the log" do
+      lines = []
+      logger = Logger.new(IO::NULL)
+      allow(logger).to receive(:error) { |line| lines << line }
+      Enliterator.configuration.logger = logger
+      described_class.note_refusal!(RuntimeError.new("#{budget} MARKER-SPEND"))
+      Enliterator.configuration.on_gateway_blocked = ->(_) { raise "MARKER-HOOK" }
+      store.delete(described_class::ANNOUNCE_KEY)
+      described_class.note_refusal!(RuntimeError.new("#{budget} MARKER-SPEND"))
+      allow(store).to receive(:write).and_raise("MARKER-CACHE")
+      described_class.note_refusal!(RuntimeError.new(budget))
+
+      expect(calls.first).to include("MARKER-SPEND")
+      expect(lines.join("\n")).to match(/gateway budget exhausted/).and match(/hook failed: RuntimeError/).and match(/note_refusal! failed: RuntimeError/)
+      expect(lines.join("\n")).not_to include("MARKER")
+    ensure
+      Enliterator.configuration.logger = nil
+    end
   end
 
   describe "Visitor.fail_visit! (visit path)" do

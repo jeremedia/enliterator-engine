@@ -114,19 +114,19 @@ module Enliterator
       announce!(error)
       true
     rescue StandardError => e
-      Enliterator.logger&.error("[enliterator] note_refusal! failed: #{e.class}: #{e.message}")
+      Enliterator.logger&.error("[enliterator] note_refusal! failed: #{e.class}: #{Enliterator.log_message(e)}")
       false
     end
 
     def announce!(error)
       return unless first_of_burst?
-      msg = "[enliterator] gateway budget exhausted — #{error.message.to_s.truncate(200)}; " \
-            "beats pause and probe every #{PROBE_INTERVAL.inspect}"
-      Enliterator.logger&.error(msg)
+      pause = "beats pause and probe every #{PROBE_INTERVAL.inspect}"
+      # The log counts, it never quotes: the gateway's own words (spend, limit) go only to the host's hook.
+      Enliterator.logger&.error("[enliterator] gateway budget exhausted — #{error.class}: #{Enliterator.log_message(error)}; #{pause}")
       hook = Enliterator.configuration.on_gateway_blocked
-      hook&.call(msg)
+      hook&.call("[enliterator] gateway budget exhausted — #{error.message.to_s.truncate(200)}; #{pause}")
     rescue StandardError => e
-      Enliterator.logger&.error("[enliterator] on_gateway_blocked hook failed: #{e.class}: #{e.message}")
+      Enliterator.logger&.error("[enliterator] on_gateway_blocked hook failed: #{e.class}: #{Enliterator.log_message(e)}")
     end
 
     # Atomic where the cache is shared; with no usable cache, announce every time
