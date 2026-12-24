@@ -301,7 +301,7 @@ RSpec.describe Enliterator::GatewayBudget do
       allow(Enliterator).to receive(:llm).with(tier: "cheap").and_return(llm)
       # nothing to tend (empty plan), four scopes with held suggestions
       4.times do |i|
-        c = Enliterator::Context.create!(key: "h#{i}", name: "H#{i}")
+        c = Enliterator::Context.create!(key: "a-private-record-title-#{i}", name: "A private record title #{i}")
         w = Widget.create!(title: "hg#{i}", body: "b")
         w.update_columns(created_at: 90.days.ago, updated_at: 90.days.ago)
         Enliterator::Suggestion.create!(tendable: w, facet: "f", context: c, proposed_key: "k#{i}",
@@ -315,6 +315,10 @@ RSpec.describe Enliterator::GatewayBudget do
       expect(calls.size).to eq(1)
       expect(row.warnings.join).to match(/budget exhausted/)
       expect(row.warnings.join).to match(/conservator, audit, repeat and warm skipped/)
+      # The row keeps the context's key; the log gets its id (a key can be a record's own title).
+      expect(row.warnings.join).to match(/considerer a-private-record-title-\d: gateway budget exhausted/)
+      expect(LogWatch::LINES.join("\n")).to match(/considerer context #\d+: gateway budget exhausted/)
+      expect(LogWatch::LINES.join("\n")).not_to include("a-private-record-title")
       expect { Enliterator::Heartbeat.open! }.to raise_error(Enliterator::Heartbeat::Blocked)
     ensure
       Enliterator.configuration.on_gateway_blocked = nil

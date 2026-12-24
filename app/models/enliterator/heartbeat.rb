@@ -525,7 +525,7 @@ module Enliterator
             Enliterator::GatewayBudget.note_refusal!(e)   # no-op when the adapter seam already did
             @budget_stopped = true
             run_warnings << "considerer #{key}: gateway budget exhausted — held; remaining scopes skipped (spend, not SSO)"
-            log(run_warnings.last)
+            log("considerer #{Enliterator.log_context(ctx)}: gateway budget exhausted — held; remaining scopes skipped (spend, not SSO)")
             break
           end
           run_warnings << "considerer #{key}: bedrock unavailable — held for the next beat (transient; re-run `aws sso login` if SSO expired)"
