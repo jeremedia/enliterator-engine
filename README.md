@@ -91,7 +91,7 @@ Add the engine to the host Gemfile and mount it.
 
 ```ruby
 # Gemfile
-gem "enliterator", git: "https://github.com/jeremedia/enliterator-engine.git", tag: "v0.90.1"
+gem "enliterator", git: "https://github.com/jeremedia/enliterator-engine.git", tag: "v0.90.3"
 gem "aws-sdk-bedrockruntime"   # only if using the Bedrock LLM adapter
 gem "openai"                   # only if using the OpenAI embedder adapter
 ```
@@ -102,10 +102,10 @@ which `rake release` tags as `v#{VERSION}`), so a host can also require a floor 
 let Bundler refuse a stale pin:
 
 ```ruby
-gem "enliterator", "~> 0.91", git: "https://github.com/jeremedia/enliterator-engine.git", tag: "v0.91.0"
+gem "enliterator", "~> 0.90.3", git: "https://github.com/jeremedia/enliterator-engine.git", tag: "v0.90.3"
 ```
 
-(Tags through v0.90.1 predate this and all report version 0.1.0; pin those by tag alone.)
+(Tags through v0.90.2 predate this and all report version 0.1.0; pin those by tag alone.)
 
 Run the engine's migrations into the host (they're appended automatically; the
 engine owns its pgvector enablement):

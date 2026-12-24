@@ -1,7 +1,7 @@
 PATH
   remote: .
   specs:
-    enliterator (0.1.0)
+    enliterator (0.90.3)
       ancestry (>= 4.3)
       neighbor (>= 0.5)
       rails (>= 7.1)
