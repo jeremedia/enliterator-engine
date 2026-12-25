@@ -825,7 +825,8 @@ end
 For a key that holds **one** value, a new value replaces the old claim, also when the
 reader sends ADD. For a key that holds **several**, ADD adds its terms to the standing
 list and UPDATE replaces the whole list; readers are told so in the prompt. All entries
-of one answer for a key count together. A locked claim is never changed.
+of one answer for a key count together. A reading never changes a locked claim. A
+person's correction replaces every live claim of the key, locked ones included.
 
 A line inside a `context` block wins over its parents' for the keys it names.
 `default:` covers the keys that no line names, and can only be `:one`. **Without the

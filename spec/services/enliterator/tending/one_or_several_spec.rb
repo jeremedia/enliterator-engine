@@ -248,6 +248,41 @@ RSpec.describe "One value or several (keys_hold)" do
     end
   end
 
+  describe "a person's correction" do
+    it "replaces every live sibling of a marked key, locked ones included" do
+      wrong = stand!("title", "old wrong", origin: :person, locked: true)
+      also  = [ stand!("title", "also wrong", origin: :person, locked: true), stand!("title", "a draft"), stand!("title", "", origin: :host) ]
+      fresh = widget.correct_claim!(wrong, value: "right")
+      expect(live("title")).to eq([ fresh ])
+      expect([ wrong, *also ].map { |c| c.reload.superseded_by_id }).to all(eq(fresh.id))
+      expect(fresh.derived_from.map { |d| d["id"] }).to eq([ wrong, *also ].map(&:id))
+    end
+
+    it "leaves the same key in another context, and other keys" do
+      context = Enliterator::Context.create!(key: "elsewhere", name: "Elsewhere")
+      others  = [ stand!("title", "a", context: context), stand!("terms", %w[a]) ]
+      widget.correct_claim!(stand!("title", "b"), value: "right")
+      expect(others.map { |c| c.reload.status }).to all(eq("verified"))
+    end
+
+    it "replaces only the claim it was given when the key has no mark" do
+      wrong, sibling = stand!("other", "a"), stand!("other", "b")
+      fresh = widget.correct_claim!(wrong, value: "right")
+      expect(live("other")).to eq([ sibling, fresh ])
+      expect(fresh.derived_from).to eq([ { "type" => "claim", "id" => wrong.id } ])
+    end
+
+    it "changes nothing if a sibling can't be replaced" do
+      wrong, sibling = stand!("title", "a"), stand!("title", "b")
+      allow_any_instance_of(Enliterator::Claim).to receive(:supersede!).and_wrap_original do |original, by|
+        raise "no" if original.receiver.id == sibling.id
+        original.call(by)
+      end
+      expect { widget.correct_claim!(wrong, value: "right") }.to raise_error("no")
+      expect(Enliterator::Claim.live.where(tendable_id: widget.id.to_s, key: "title").order(:id).pluck(:value)).to eq(%w[a b])
+    end
+  end
+
   describe "where the mark applies" do
     let(:parent) { Enliterator::Context.create!(key: "parent", name: "Parent") }
     let(:child)  { Enliterator::Context.create!(key: "child", name: "Child", parent: parent) }
