@@ -41,6 +41,17 @@ RSpec.describe Enliterator::PassageFinder do
       expect(place.occurrences).to eq(2)
     end
 
+    it "finds nothing for a passage without a letter or number" do
+      expect(find("He paused … and left.", "…")).to be_nil
+      expect(find("He paused — and left.", " — ")).to be_nil
+    end
+
+    it "doesn't raise on broken or other encodings" do
+      expect(find("The old caf\xE9 is closed.", "is closed")).to be_present
+      expect(find("The old café is closed.".encode("ISO-8859-1"), "The old café").quote).to eq("The old café")
+      expect(find("The old café is closed.", "The old caf\xE9")).to be_nil
+    end
+
     it "finds nothing for an empty or missing passage or source" do
       [ [ source, "" ], [ source, "  \n" ], [ source, nil ], [ source, 12 ], [ source, "…" ], [ "", "x" ], [ nil, "x" ] ].each do |s, p|
         expect(find(s, p)).to be_nil, "#{s.inspect} / #{p.inspect}"
@@ -56,6 +67,45 @@ RSpec.describe Enliterator::PassageFinder do
     refused "the head of a decimal number",     source: "It rose by 1.5 percent.", passage: "It rose by 1"
     found   "a number at the end of a sentence", source: "It rose by 15. Then it fell.", passage: "It rose by 15"
     found   "a number before a comma",          source: "In 1950, it rose.", passage: "In 1950"
+  end
+
+  # Cut here, the words would say something the source doesn't.
+  describe "a passage cut out of a longer expression" do
+    refused "the rest of a word broken at a line end", source: "It is un-\nacceptable for the state.", passage: "acceptable for the state"
+    refused "the rest after a soft hyphen at a line end", source: "It is un\u00AD\nacceptable for the state.", passage: "acceptable for the state"
+    refused "the rest of a hyphenated word",    source: "They were non-compliant with the rule.", passage: "compliant with the rule"
+    refused "the rest of a word whose start is cut off", source: "-compliant with the rule.", passage: "compliant with the rule"
+    refused "the start of a word broken at a line end", source: "The plan is cost-\neffective.", passage: "The plan is cost"
+    refused "the start of a range over a line end", source: "It rose by 5–\n10 percent.", passage: "It rose by 5"
+    refused "the start of a hyphenated word",   source: "The plan is cost-effective.", passage: "The plan is cost"
+    refused "a verb without its n't",           source: "In short, we can't agree.", passage: "In short, we can"
+    refused "the same with a curly apostrophe", source: "In short, we can’t agree.", passage: "In short, we can"
+    refused "a number without its minus sign",  source: "It changed by −5 percent.", passage: "5 percent"
+    refused "a number without a typed minus",   source: "It changed by -5 percent.", passage: "5 percent"
+    refused "the end of a range",               source: "It rose by 5–10 percent.", passage: "10 percent"
+    refused "the end of a range over a line end", source: "It rose by 5–\n10 percent.", passage: "10 percent"
+    refused "the end of a range with a long dash", source: "It rose by 5—10 percent.", passage: "10 percent"
+    refused "the start of a range with a long dash", source: "It rose by 5—10 percent.", passage: "It rose by 5"
+    found   "a number after a long dash",       source: "It rose—5 percent in all.", passage: "5 percent in all"
+    refused "the start of a range",             source: "It rose by 5-10 percent.", passage: "It rose by 5"
+    refused "the tail of a number grouped by a space", source: "Some 12 500 people came.", passage: "500 people came"
+    refused "the head of a number grouped by a space", source: "The total was 12 500.", passage: "The total was 12"
+    refused "the tail of a number grouped by an apostrophe", source: "Some 12’500 people came.", passage: "500 people came"
+    found   "a year after another number",      source: "Of the 12 1950 was the best.", passage: "1950 was the best"
+    refused "the end of a fraction",            source: "About 1/3 of them left.", passage: "3 of them left"
+    refused "a decimal without its point",      source: "It rose by .5 percent.", passage: "5 percent"
+    refused "a cut piece beside an omission",   source: "It is un-\nacceptable for the state, said the council.",
+            passage: "acceptable for … said the council"
+
+    found "a sentence after a long dash",       source: "He left—she stayed at home.", passage: "she stayed at home"
+    found "a sentence after two hyphens",       source: "He left--she stayed at home.", passage: "she stayed at home"
+    found "a sentence before a long dash",      source: "He left the hall—she stayed.", passage: "He left the hall"
+    found "a sentence after a long dash at a line end", source: "He left—\nshe stayed at home.", passage: "she stayed at home"
+    found "a whole hyphenated word",            source: "They were non-compliant with the rule.", passage: "non-compliant with"
+    found "a number with its minus sign",       source: "It changed by −5 percent.", passage: "-5 percent", quote: "−5 percent"
+    found "a name before a possessive s",       source: "This is Jane Doe's report.", passage: "This is Jane Doe"
+    found "a passage in quotation marks",       source: "She said 'we can go' twice.", passage: "we can go"
+    found "a long dash copied as a hyphen",     source: "He left—she stayed.", passage: "He left-she stayed", quote: "He left—she stayed"
   end
 
   describe "what counts as the same character" do

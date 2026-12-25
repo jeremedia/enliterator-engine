@@ -12,8 +12,12 @@ module Enliterator
   #   * a word broken at a line end, joined ("infor-\nmation" and "information") or
   #     with its hyphen ("well-\nknown" and "well-known"). Only words: numbers never
   #     join.
-  # Letter case, accents and everything else must match. A passage starts and ends at
-  # whole words and numbers: "Jane Doe" does not stand in "Jane Doering".
+  # Letter case, accents and everything else must match.
+  #
+  # A passage starts and ends at whole expressions, or it could say what the source
+  # doesn't: "Jane Doe" does not stand in "Jane Doering", "acceptable" not in
+  # "un-\nacceptable", "compliant" not in "non-compliant", "we can" not in "we can't",
+  # "5 percent" not in "-5 percent" or "2.5 percent", "500 people" not in "12 500 people".
   #
   # A passage may leave something out, marked with "…": the pieces must stand in
   # order, each at most MAX_GAP characters after the one before.
@@ -32,13 +36,17 @@ module Enliterator
     SINGLE_QUOTES = "‘’‚‛′`´"
     DOUBLE_QUOTES = "“”„‟″«»"
     HYPHENS       = "-‐‑\u00AD"
-    DASHES        = "‒–—―−"
+    DASHES        = "‒–−"
+    LONG_DASHES   = "—―"
     LIGATURES     = { "ﬀ" => "ff", "ﬁ" => "fi", "ﬂ" => "fl", "ﬃ" => "ffi", "ﬄ" => "ffl", "ﬅ" => "st", "ﬆ" => "st" }.freeze
-    INVISIBLE     = "\u00AD\u200B\uFEFF\u0001\u0002"
+    INVISIBLE     = "\u00AD\u200B\uFEFF\u0001\u0002\u0003"
 
     # Stand in the folded text for a line end after a hyphen or dash.
     BROKEN_WORD = "\u0001"   # a hyphen: the word before and after it may be one
     BROKEN_DASH = "\u0002"   # a dash: it stays
+    # Stands for a long dash, which parts two thoughts. It equals a hyphen when
+    # copied, but unlike a hyphen it may stand right beside a passage.
+    LONG_DASH   = "\u0003"
 
     OMISSION = /\s*(?:\[\.{3}\]|\(\.{3}\)|\.{3,})\s*/
     NUMBER   = /\p{Nd}+(?:[.,]\p{Nd}+)*/
@@ -85,14 +93,14 @@ module Enliterator
     attr_reader :folded
 
     def initialize(source)
-      @source = source.is_a?(String) ? source : ""
+      @source = source.is_a?(String) ? source.encode(Encoding::UTF_8, invalid: :replace, undef: :replace) : ""
       fold!
     end
 
     # @return [Place, nil]
     def find(passage)
       wanted = self.class.new(passage).folded.strip
-      return nil if wanted.empty? || @folded.empty?
+      return nil unless wanted.match?(/[\p{L}\p{N}]/)
 
       # The dots may be the source's own; only then are they read as an omission.
       place_of([ wanted ]) || begin
@@ -118,7 +126,7 @@ module Enliterator
           if space?(cluster)
             used += 1 while i + used < clusters.length && space?(clusters[i + used])
             " "
-          elsif (HYPHENS + DASHES).include?(cluster) && (broken = line_end_after(clusters, i))
+          elsif (HYPHENS + DASHES + LONG_DASHES).include?(cluster) && (broken = line_end_after(clusters, i))
             used = broken
             HYPHENS.include?(cluster) ? BROKEN_WORD : BROKEN_DASH
           else
@@ -150,6 +158,7 @@ module Enliterator
       return "'" if SINGLE_QUOTES.include?(cluster)
       return '"' if DOUBLE_QUOTES.include?(cluster)
       return "-" if HYPHENS.include?(cluster) || DASHES.include?(cluster)
+      return LONG_DASH if LONG_DASHES.include?(cluster)
       return "..." if cluster == "…"
 
       LIGATURES[cluster] || (cluster.ascii_only? ? cluster : cluster.unicode_normalize(:nfc))
@@ -187,30 +196,41 @@ module Enliterator
     end
 
     def pattern_for(piece)
-      body = piece.scan(/- |./m).each_cons(2).map { |a, b|
+      tokens = piece.scan(/[-#{LONG_DASH}] |./m)
+      body   = tokens.each_cons(2).map { |a, b|
         # Between two letters the source may have broken the word.
         a.match?(/\A[\p{L}\p{M}]\z/) && b.match?(/\A\p{L}\z/) ? "#{token(a)}#{BROKEN_WORD}?" : token(a)
-      }.join + token(piece.scan(/- |./m).last)
+      }.join + token(tokens.last)
 
-      Regexp.new("#{edge_before(piece[0])}#{body}#{edge_after(piece[-1])}")
+      Regexp.new("#{edge_before(piece)}#{body}#{edge_after(piece[-1])}")
     end
 
-    def token(char)
-      case char
-      when "-", "- "                then "(?:#{char}|[#{BROKEN_WORD}#{BROKEN_DASH}])"
-      when BROKEN_WORD, BROKEN_DASH then "(?:[#{BROKEN_WORD}#{BROKEN_DASH}]|- ?)"
-      else Regexp.escape(char)
+    def token(chars)
+      case chars[0]
+      when "-", LONG_DASH           then "(?:[-#{LONG_DASH}]#{chars[1]}|[#{BROKEN_WORD}#{BROKEN_DASH}])"
+      when BROKEN_WORD, BROKEN_DASH then "(?:[#{BROKEN_WORD}#{BROKEN_DASH}]|[-#{LONG_DASH}] ?)"
+      else Regexp.escape(chars)
       end
     end
 
-    def edge_before(char)
-      return "" unless char.match?(WORD)
-      "(?<!#{WORD.source})" + (char.match?(/\p{Nd}/) ? "(?<!\\p{Nd}[.,])" : "")
+    # What must not stand right before a passage that starts with a word or number.
+    # Two hyphens are a typed long dash.
+    def edge_before(piece)
+      return "" unless piece[0].match?(WORD)
+
+      edge = "(?<!#{WORD.source})(?<!#{BROKEN_WORD})(?<!\\A-)(?<![^-]-)"
+      return edge unless piece.match?(/\A\p{Nd}/)
+
+      edge += "(?<!#{BROKEN_DASH})(?<![.,\/])(?<!\\p{Nd}#{LONG_DASH})"
+      piece.match?(/\A\p{Nd}{3}(?!\p{Nd})/) ? "#{edge}(?<!\\p{Nd}[ '])" : edge
     end
 
+    # And right after one that ends with a word or number. "Doe's" still holds "Doe".
     def edge_after(char)
       return "" unless char.match?(WORD)
-      "(?!#{WORD.source}|#{BROKEN_WORD})" + (char.match?(/\p{Nd}/) ? "(?![.,]\\p{Nd})" : "")
+
+      edge = "(?!#{WORD.source}|#{BROKEN_WORD}|-#{WORD.source}|'(?!s(?!#{WORD.source}))\\p{L})"
+      char.match?(/\p{Nd}/) ? "#{edge}(?!#{BROKEN_DASH}|[.,\/#{LONG_DASH}]\\p{Nd}|[ ']\\p{Nd}{3}(?!\\p{Nd}))" : edge
     end
   end
 end
