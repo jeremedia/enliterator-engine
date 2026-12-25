@@ -206,12 +206,15 @@ module Enliterator
         # resolved by the VISITOR from Vocabulary.scope_notes_for — the adapter never
         # fetches them itself, or the context would silently drop). nil => the prompt
         # is byte-identical to v0.73 (golden-pinned).
-        def system_for(contract, required: nil, candidates: nil, scope_notes: nil, source_changed: false)
+        def system_for(contract, required: nil, candidates: nil, scope_notes: nil, source_changed: false, holds_several: nil)
           base = build_system(source_changed: source_changed)
           keys = allowed_terms_from(contract)
-          return base if keys.nil? || keys.empty?
+          if keys.nil? || keys.empty?
+            return base if holds_several.blank?
+            return base + "\n\n" + open_several_block(holds_several)
+          end
 
-          out = base + "\n\n" + contract_system_block(contract, required: required, scope_notes: scope_notes)
+          out = base + "\n\n" + contract_system_block(contract, required: required, scope_notes: scope_notes, holds_several: holds_several)
           out += "\n\n" + candidates_block(candidates) if candidates&.any?
           out
         end
@@ -287,6 +290,18 @@ module Enliterator
           }
         }.freeze
 
+        # What a reader is told about a key that holds several values. It overrides the
+        # general meaning of ADD ("a key with no current live claim") for that key.
+        HOLDS_SEVERAL =
+          "HOLDS SEVERAL VALUES: send one claim whose value is a list. ADD adds your terms to " \
+          "the standing list, also when a claim for this key already stands. UPDATE replaces the " \
+          "whole list; to drop a term, send UPDATE with all the others."
+
+        # The same for a facet with an open vocabulary, which has no list of terms.
+        def open_several_block(keys)
+          "These claim keys, if you use them: #{keys.join(', ')}.\n#{HOLDS_SEVERAL}"
+        end
+
         # Normalize a contract hash into a sorted list of allowed key STRINGS,
         # or nil when there is no usable contract.
         def allowed_terms_from(contract)
@@ -307,9 +322,10 @@ module Enliterator
         # classical thesaurus scope-note content (SKOS skos:scopeNote), and the SAME
         # notes reach the examiner from the same source, so reader and instrument
         # cannot silently disagree about what a term means.
-        def contract_system_block(contract, required: nil, scope_notes: nil)
+        def contract_system_block(contract, required: nil, scope_notes: nil, holds_several: nil)
           lines = contract.map { |k, desc|
             entry = "  - #{k}: #{desc}"
+            entry += "\n      #{HOLDS_SEVERAL}" if holds_several&.include?(k.to_s)
             if (note = scope_notes&.[](k.to_s))
               if (cond = note["applies_only_when"])
                 entry += "\n      APPLIES ONLY WHEN: #{cond}. When this condition does not hold, " \

@@ -63,6 +63,8 @@ module Enliterator
         # vocabulary, required terms all resolve) but excluded from heartbeat
         # lane planning. For orchestrated/manual tending (the deep read).
         @unscheduled_root  = Set.new
+        # {context_key or nil => {default: :one or nil, keys: {key => :one/:several}}}
+        @key_holdings      = {}
 
         instance_eval(&block) if block
       end
@@ -162,6 +164,35 @@ module Enliterator
         bucket[:scope_notes][name.to_s] = notes if notes.any?
         bucket[:required][name.to_s] = req unless req.empty?
         bucket[:unscheduled] << name.to_s unless scheduled
+        self
+      end
+
+      # Which claim keys hold ONE value and which hold SEVERAL, in the current context
+      # block or at the root:
+      #
+      #   keys_hold default: :one, several: %w[index_terms cited_works]
+      #
+      # A key has at most one live claim per record and context; several values are a
+      # list inside it (MARC's repeatable and non-repeatable fields, with the list in
+      # place of repeated fields). The mark belongs to the key, not to a facet's term:
+      # several facets may write one key, and an approved term has no line in code.
+      # `default:` covers the keys that no line names, and can only be `:one`.
+      # A key without a mark is told and written exactly as before.
+      def keys_hold(default: nil, one: [], several: [])
+        unless [ nil, "one" ].include?(default&.to_s)
+          raise Enliterator::ConfigurationError, "keys_hold default: can only be :one (a key that holds several has to be named)"
+        end
+
+        here = (@key_holdings[@current_context_key] ||= { default: nil, keys: {} })
+        here[:default] = :one if default
+        { one: one, several: several }.each do |holding, keys|
+          Array(keys).map(&:to_s).each do |key|
+            if here[:keys].fetch(key, holding) != holding
+              raise Enliterator::ConfigurationError, "keys_hold: #{key} is named both `one` and `several`"
+            end
+            here[:keys][key] = holding
+          end
+        end
         self
       end
 
@@ -273,6 +304,23 @@ module Enliterator
         end
         @scope_note_map[facet]
       end
+
+      # :one, :several, or nil for a key without a mark. The deepest line on the path
+      # that NAMES the key wins; only then does a default on the path count.
+      def holding_for(key, path: nil)
+        return nil if @key_holdings.empty?
+
+        lines = holding_lines(path)
+        lines.filter_map { |line| line[:keys][key.to_s] }.first || lines.filter_map { |line| line[:default] }.first
+      end
+
+      # Every key that holds several along the path.
+      def several_keys(path: nil)
+        holding_lines(path).flat_map { |line| line[:keys].keys }.uniq.select { |key| holding_for(key, path: path) == :several }
+      end
+
+      # Does the key hold several anywhere? For readers that look across contexts.
+      def several_somewhere?(key) = @key_holdings.each_value.any? { |line| line[:keys][key.to_s] == :several }
 
       # The required terms for a facet as a `[String]`, or nil when the facet
       # declares none. nil (not []) signals "no required terms" so callers branch on
@@ -464,6 +512,9 @@ module Enliterator
       end
 
       private
+
+      # The keys_hold lines on a path, deepest first, the root's last.
+      def holding_lines(path) = [ *Array(path).map(&:to_s).reverse, nil ].filter_map { |key| @key_holdings[key] }
 
       # Where DSL writes land: the current `context` block's registries, or the
       # flat root registries outside any block (the v0.12 shape, untouched).
