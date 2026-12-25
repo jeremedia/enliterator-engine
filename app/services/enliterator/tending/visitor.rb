@@ -262,10 +262,19 @@ module Enliterator
       # `may_verify` is true AND the model asserted high confidence for a claim,
       # that claim is minted `verified`; otherwise `draft`.
       #
+      # The record's claims are locked meanwhile, so two readings at once take turns
+      # and the second works from what the first left. (An ADD beside a live claim
+      # still makes a second one: a key may hold several values.)
+      #
       # Returns `{added:[keys], updated:[keys], deleted:[keys], noop:[keys]}`.
-      def reconcile!(proposed, visit, attributed_to:, tier:, may_verify:)
+      def reconcile!(proposed, visit, **opts)
+        return { added: [], updated: [], deleted: [], noop: [] } if proposed.blank?
+
+        tendable.with_claims_lock { reconcile_locked!(proposed, visit, **opts) }
+      end
+
+      def reconcile_locked!(proposed, visit, attributed_to:, tier:, may_verify:)
         recon = { added: [], updated: [], deleted: [], noop: [] }
-        return recon if proposed.blank?
 
         proposed.each do |raw|
           key = raw["key"] || raw[:key]
