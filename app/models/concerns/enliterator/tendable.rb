@@ -94,18 +94,19 @@ module Enliterator
     end
 
     # Writers of this record's claims take turns here: a reading, and the four
-    # methods below. The lock is a Postgres advisory lock on the record, held to the
-    # end of the (outermost) transaction, so the block's writes land together or not
-    # at all. The host's own row is not locked. Reads inside skip the query cache:
-    # what stands must be read after the wait, not before.
+    # methods below. The lock is a Postgres advisory lock on the record, held until
+    # the outermost transaction commits. The block's writes land together or not at
+    # all, also when the caller has a transaction open and catches the error itself
+    # (hence requires_new). The host's own row is not locked. Reads inside skip the
+    # query cache: what stands must be read after the wait, not before.
     #
     # Two limits. Writes past these methods don't take the lock: imports
     # (Portability), raw SQL, and the eviction of empty required claims, which is one
     # guarded UPDATE. And a caller that writes many records in ONE transaction of its
     # own holds each lock to the end of it: take the records in a fixed order, or two
-    # such callers can deadlock (Postgres then ends one, and it rolls back whole).
+    # such callers can deadlock (Postgres then stops one of them with an error).
     def with_claims_lock(&block)
-      Enliterator::Claim.transaction do
+      Enliterator::Claim.transaction(requires_new: true) do
         connection = Enliterator::Claim.connection
         name       = "enliterator_claims:#{self.class.polymorphic_name}:#{id}"
         connection.execute("SELECT pg_advisory_xact_lock(hashtextextended(#{connection.quote(name)}, 0))")

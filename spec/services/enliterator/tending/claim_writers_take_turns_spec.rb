@@ -25,7 +25,7 @@ RSpec.describe "Writers of one record's claims take turns" do
   def seed(value) = widget.enliterator_claims.create!(key: "topic", value: value, status: "draft")
 
   # Real connections and real commits: no wrapping test transaction.
-  describe "two at once" do
+  describe "with real connections" do
     self.use_transactional_tests = false
 
     after do
@@ -66,6 +66,44 @@ RSpec.describe "Writers of one record's claims take turns" do
         second_writer_after(-> { old.supersede!(seed("first")) }) { |w| w.correct_claim!(stale, value: "human") }
       }.to raise_error(Enliterator::Claim::AlreadySuperseded)
       expect(live.pluck(:value)).to eq([ "first" ])
+    end
+
+    describe "inside a transaction the caller opened" do
+      def on_another_connection
+        Thread.new { ActiveRecord::Base.connection_pool.with_connection { yield } }.value
+      end
+
+      def lock_free?
+        on_another_connection do
+          Enliterator::Claim.transaction do
+            name = Enliterator::Claim.connection.quote("enliterator_claims:Widget:#{widget.id}")
+            Enliterator::Claim.connection.select_value("SELECT pg_try_advisory_xact_lock(hashtextextended(#{name}, 0))")
+          end
+        end
+      end
+
+      it "a failed reading leaves nothing, even when the caller catches the error and commits" do
+        seed("old")
+        allow_any_instance_of(Enliterator::Claim).to receive(:supersede!).and_raise("boom")
+        ActiveRecord::Base.transaction do
+          widget.update!(title: "the caller's own write")
+          expect { tend!(claim("ADD", "new", key: "other"), claim("UPDATE", "new")) }.to raise_error("boom")
+        end
+
+        on_another_connection do
+          expect(Enliterator::Claim.where(tendable: widget).pluck(:key, :value)).to eq([ [ "topic", "old" ] ])
+          expect(Widget.find(widget.id).title).to eq("the caller's own write")
+        end
+      end
+
+      it "the lock is held until the caller commits" do
+        ActiveRecord::Base.transaction do
+          expect(lock_free?).to be(true)
+          tend!(claim("ADD", "new"))
+          expect(lock_free?).to be(false)
+        end
+        expect(lock_free?).to be(true)
+      end
     end
   end
 
