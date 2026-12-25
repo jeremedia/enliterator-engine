@@ -108,19 +108,21 @@ module Enliterator
           )
           parsed = response.parsed || {}
 
-          tendable.with_claims_lock do
-            recon = reconcile!(
+          # What the call returned and cost stays on the visit, whatever comes next.
+          stamp_response!(visit, response, parsed, started, neighbors: neighbors, state: state, source_text: text)
+
+          recon = tendable.with_claims_lock do
+            reconcile!(
               parsed["claims"], visit,
               attributed_to: adapter.model_id,
               tier:          nil,            # v0.1 claims carry no tier
               may_verify:    false           # v0.1 never mints verified
-            )
-
-            finalize_succeeded!(
-              visit, response, recon, parsed, started,
-              neighbors: neighbors, state: state, source_text: text
-            )
+            ).tap { |done| succeed!(visit, reconciliation: done) }
           end
+          log_event("visit", visit_id: visit.id, facet: facet, tier: visit.tier, step: 0,
+                             confidence: visit.confidence, applied: visit.applied,
+                             ops: recon_ops(recon), tokens: token_total(visit.tokens),
+                             duration_ms: visit.duration_ms, status: "succeeded", back_compat: true)
 
           Enliterator::Measures.recompute!(tendable)
           visit
@@ -969,29 +971,20 @@ module Enliterator
         reported.presence || fallback
       end
 
-      # ---- shared visit finalization (back-compat path) --------------------
+      # ---- visit finalization ----------------------------------------------
 
-      def finalize_succeeded!(visit, response, recon, parsed, started, neighbors:, state:, source_text: nil)
-        finished    = Time.current
-        duration_ms = ((finished - started) * 1000).round
-
+      # The back-compat path's record of the call. run_tier_visit stamps its own.
+      def stamp_response!(visit, response, parsed, started, neighbors:, state:, source_text: nil)
         attrs = {
-          status:         "succeeded",
           raw_response:   response.respond_to?(:raw) ? (response.raw || {}) : {},
-          reconciliation: recon,
           confidence:     parsed["confidence"],
           input_refs:     input_refs_for(visit, neighbors: neighbors, state: state),
           tokens:         tokens_of(response),
-          duration_ms:    duration_ms,
-          model:          resolved_model_of(response, visit.model),
-          finished_at:    finished
+          duration_ms:    ((Time.current - started) * 1000).round,
+          model:          resolved_model_of(response, visit.model)
         }
         merge_source_stamp!(attrs, source_text)
         visit.update!(**attrs)
-        log_event("visit", visit_id: visit.id, facet: facet, tier: visit.tier, step: 0,
-                           confidence: visit.confidence, applied: visit.applied,
-                           ops: recon_ops(recon), tokens: token_total(visit.tokens),
-                           duration_ms: duration_ms, status: "succeeded", back_compat: true)
       end
 
       # v0.90.1: a transient backend outage is recorded as `deferred`, not

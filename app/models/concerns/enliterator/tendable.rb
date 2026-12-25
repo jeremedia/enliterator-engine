@@ -105,7 +105,12 @@ module Enliterator
     # transaction of its own holds each lock to the end of it: take the records in a
     # fixed order, or two such callers can deadlock (Postgres then stops one of them
     # with an error).
+    #
+    # A caller that rolls back its own transaction after this has succeeded should
+    # `reload` the record: Rails still holds the claims (and a visit) as new ones, and
+    # the next save would write them.
     def with_claims_lock(&block)
+      held = association(:enliterator_claims).target.select(&:new_record?)
       done = false
       Enliterator::Claim.transaction(requires_new: true) do
         connection = Enliterator::Claim.connection
@@ -114,10 +119,17 @@ module Enliterator
         Enliterator::Claim.uncached(&block)
       end.tap { done = true }
     ensure
-      # Rails keeps rolled-back claims in memory as new ones, and would write them
-      # the next time the host saves this record.
-      enliterator_claims.reset unless done
+      forget_discarded_claims(held) unless done
     end
+
+    # Rails keeps rolled-back claims in memory as new ones, and would write them the
+    # next time the host saves this record. Drops them, but none the host built itself.
+    def forget_discarded_claims(held)
+      # In place: assigning `target` would mark the claims as loaded, without the
+      # ones that stand in the table.
+      association(:enliterator_claims).target.reject! { |c| c.new_record? && held.none? { |own| own.equal?(c) } }
+    end
+    private :forget_discarded_claims
 
     # Locked-claim import. Seed structured host metadata as a
     # first-class, governed Claim the LLM never derives — e.g. an authoritative

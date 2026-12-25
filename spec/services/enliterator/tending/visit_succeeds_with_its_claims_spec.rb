@@ -72,6 +72,28 @@ RSpec.describe "A visit succeeds together with its claims" do
       expect(Enliterator::Claim.where(tendable: widget)).to be_empty
     end
 
+    it "keeps claims in memory that the host built itself, when the writing fails" do
+      own = widget.enliterator_claims.build(key: "mine", value: "v", status: "draft")
+      fail_on_second_claim!(RuntimeError.new("boom"))
+      expect { tend! }.to raise_error("boom")
+      expect(widget.enliterator_claims.target).to eq([ own ])
+      widget.save!
+      expect(Enliterator::Claim.where(tendable: widget).pluck(:key)).to eq([ "mine" ])
+    end
+
+    it "still shows the claims that stand, when the writing fails" do
+      Enliterator::Claim.create!(tendable: widget, key: "standing", value: "v", status: "draft")
+      fail_on_second_claim!(RuntimeError.new("boom"))
+      expect { tend! }.to raise_error("boom")
+      expect(widget.enliterator_claims.map(&:key)).to eq([ "standing" ])
+    end
+
+    it "shows its claims to a host that had them loaded" do
+      widget.enliterator_claims.load
+      tend!
+      expect(widget.enliterator_claims.map(&:key)).to eq(%w[topic other])
+    end
+
     it "is deferred when the database gave up waiting" do
       fail_on_second_claim!(ActiveRecord::QueryCanceled.new("PG::QueryCanceled: canceling statement due to statement timeout"))
       expect { tend! }.to raise_error(ActiveRecord::QueryCanceled)
@@ -103,11 +125,13 @@ RSpec.describe "A visit succeeds together with its claims" do
     expect(widget.enliterator_claims.live).to eq([ blank ])
   end
 
-  it "leaves no claims without staffing either, when the visit cannot be finished" do
-    allow_any_instance_of(Enliterator::Tending::Visitor).to receive(:finalize_succeeded!).and_raise("boom")
-    expect { tend!(llm: TogetherStub.new([ claim("a") ])) }.to raise_error("boom")
-    expect(visits.sole.status).to eq("failed")
-    expect(widget.enliterator_claims).to be_empty
+  it "leaves no claims without staffing either, and keeps what the call cost" do
+    fail_on_second_claim!(RuntimeError.new("boom"))
+    expect { tend!(llm: TogetherStub.new([ claim("a"), claim("b", key: "other") ])) }.to raise_error("boom")
+    expect(visits.sole).to have_attributes(status: "failed", tokens: { "total_tokens" => 7 })
+    expect(visits.sole.reconciliation).to be_blank
+    widget.update!(title: "saved later")
+    expect(Enliterator::Claim.where(tendable: widget)).to be_empty
   end
 
   describe "a host that sets a required value while a reading clears the empty one" do
