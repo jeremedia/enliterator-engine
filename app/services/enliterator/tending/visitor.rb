@@ -108,17 +108,19 @@ module Enliterator
           )
           parsed = response.parsed || {}
 
-          recon = reconcile!(
-            parsed["claims"], visit,
-            attributed_to: adapter.model_id,
-            tier:          nil,            # v0.1 claims carry no tier
-            may_verify:    false           # v0.1 never mints verified
-          )
+          tendable.with_claims_lock do
+            recon = reconcile!(
+              parsed["claims"], visit,
+              attributed_to: adapter.model_id,
+              tier:          nil,            # v0.1 claims carry no tier
+              may_verify:    false           # v0.1 never mints verified
+            )
 
-          finalize_succeeded!(
-            visit, response, recon, parsed, started,
-            neighbors: neighbors, state: state, source_text: text
-          )
+            finalize_succeeded!(
+              visit, response, recon, parsed, started,
+              neighbors: neighbors, state: state, source_text: text
+            )
+          end
 
           Enliterator::Measures.recompute!(tendable)
           visit
@@ -250,6 +252,11 @@ module Enliterator
                               contract: contract, required: required, required_unmet: final_unmet)
         Enliterator::Measures.recompute!(tendable)
         current_visit
+      rescue => e
+        # A visit whose claims could not be written is still `running` in the table;
+        # it fails here. run_tier_visit has already failed its own.
+        fail_visit!(current_visit, e) if current_visit && Enliterator::Visit.exists?(id: current_visit.id, status: "running")
+        raise
       end
 
       # The mem0-style ADD/UPDATE/DELETE/NOOP reconcile contract.
@@ -498,25 +505,20 @@ module Enliterator
           parsed = response.parsed || {}
 
           # Stamp the per-visit record. raw_response carries the model's self-
-          # escalate flag (if any) so Policy#escalate? can read it back.
-          finished    = Time.current
-          duration_ms = ((finished - started) * 1000).round
+          # escalate flag (if any) so Policy#escalate? can read it back. The visit
+          # stays `running`: it succeeds together with its claims, or as a junior
+          # visit that hands its claims up (succeed!).
+          duration_ms = ((Time.current - started) * 1000).round
           finalize_attrs = {
-            status:         "succeeded",
             raw_response:   raw_with_escalate(response, parsed),
             confidence:     parsed["confidence"],
             input_refs:     input_refs_for(visit, neighbors: neighbors, state: state),
             tokens:         tokens_of(response),
             duration_ms:    duration_ms,
-            model:          resolved_model_of(response, visit.model),
-            finished_at:    finished
+            model:          resolved_model_of(response, visit.model)
           }
           merge_source_stamp!(finalize_attrs, text)
           visit.update!(**finalize_attrs)
-          log_event("visit", visit_id: visit.id, facet: facet, tier: tier, step: step,
-                             confidence: visit.confidence, applied: visit.applied,
-                             tokens: token_total(visit.tokens), duration_ms: duration_ms,
-                             status: "succeeded")
 
           [ visit, parsed ]
         rescue => e
@@ -540,6 +542,26 @@ module Enliterator
         may_verify = policy.may_verify?(tier) && !required_unmet
         claims     = contract.nil? ? parsed["claims"] : filter_claims_to_contract(parsed["claims"], contract)
 
+        # The gaps, the claims and the visit's success are one transaction under the
+        # record's lock: all of it lands, or none.
+        recon = tendable.with_claims_lock do
+          write_final_claims!(visit, claims, parsed, tier, may_verify: may_verify,
+                              required: required, required_unmet: required_unmet)
+        end
+        log_visit(visit)
+        log_event("reconcile", visit_id: visit.id, facet: facet, tier: tier,
+                              ops: recon_ops(recon), required_unmet: (required_unmet || nil))
+
+        # Persist the model's proposed key additions for governance. No-op when the
+        # model emitted no suggestions (so the contract-absent path never touches the
+        # suggestions table). After the commit: the host's sink may be slow or raise,
+        # and must neither hold the record's lock nor undo its claims.
+        persist_suggestions!(parsed["suggestions"], visit: visit, tier: tier)
+
+        recon
+      end
+
+      def write_final_claims!(visit, claims, parsed, tier, may_verify:, required:, required_unmet:)
         # v0.46: record unmet REQUIRED terms as Lacunae and evict the standing
         # empty-required parasite, so a gap is a named known-unknown rather than a
         # contentless claim. Operates on the contract-filtered `claims` local (drops
@@ -558,16 +580,17 @@ module Enliterator
         # Flag ONLY when truly unmet, so the contract-absent / required-absent path
         # writes the exact same reconciliation hash as v0.4 (specs assert it).
         recon[:required_unmet] = true if required_unmet
-        visit.update!(reconciliation: recon, applied: true)
-        log_event("reconcile", visit_id: visit.id, facet: facet, tier: tier,
-                              ops: recon_ops(recon), required_unmet: (required_unmet || nil))
-
-        # Persist the model's proposed key additions for governance. No-op when the
-        # model emitted no suggestions (so the contract-absent path never touches the
-        # suggestions table).
-        persist_suggestions!(parsed["suggestions"], visit: visit, tier: tier)
-
+        succeed!(visit, applied: true, reconciliation: recon)
         recon
+      end
+
+      def succeed!(visit, **attrs) = visit.update!(status: "succeeded", finished_at: Time.current, **attrs)
+
+      def log_visit(visit)
+        log_event("visit", visit_id: visit.id, facet: facet, tier: visit.tier, step: visit.escalation_step,
+                           confidence: visit.confidence, applied: visit.applied,
+                           tokens: token_total(visit.tokens), duration_ms: visit.duration_ms,
+                           status: visit.status)
       end
 
       # v0.46 (gated): turn unmet required terms into Lacunae and evict the standing
@@ -636,12 +659,11 @@ module Enliterator
             tendable: tendable, facet: facet, key: key, context: context,
             diagnosis: diagnosis, note: note, visit: visit
           )
-          # Evict the standing live blank ATOMICALLY: scope to its id with a still-
-          # current guard (superseded_by_id IS NULL). Combined with the Ruby blank +
-          # locked checks, a concurrent good replacement can never be clobbered — its
-          # blank predecessor is already superseded (guard misses), and a good/locked
-          # claim never passes the checks. Tombstone shape (status only), matching
-          # retract_claim! / reconcile!'s DELETE.
+          # Evict the standing live blank. The record's lock is held since before
+          # `live` was read, so no other writer can have put a value in it. The
+          # still-current guard (superseded_by_id IS NULL) covers writes that don't
+          # take the lock. Tombstone shape (status only), matching retract_claim! /
+          # reconcile!'s DELETE.
           if live && !live.locked && blank_value?(live.value)
             Enliterator::Claim.where(id: live.id, superseded_by_id: nil)
                               .update_all(status: "superseded", updated_at: Time.current)
@@ -726,7 +748,8 @@ module Enliterator
       # A junior visit whose reconciliation was discarded by escalation. It stays
       # in the immutable history as provenance, but is NOT authoritative.
       def mark_superseded!(visit)
-        visit.update!(applied: false)
+        succeed!(visit, applied: false)
+        log_visit(visit)
       end
 
       # Clamp the policy's chosen tier into the allowed ladder. If the assigned

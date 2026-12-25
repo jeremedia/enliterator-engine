@@ -101,17 +101,22 @@ module Enliterator
     # query cache: what stands must be read after the wait, not before.
     #
     # Two limits. Writes past these methods don't take the lock: imports
-    # (Portability), raw SQL, and the eviction of empty required claims, which is one
-    # guarded UPDATE. And a caller that writes many records in ONE transaction of its
-    # own holds each lock to the end of it: take the records in a fixed order, or two
-    # such callers can deadlock (Postgres then stops one of them with an error).
+    # (Portability) and raw SQL. And a caller that writes many records in ONE
+    # transaction of its own holds each lock to the end of it: take the records in a
+    # fixed order, or two such callers can deadlock (Postgres then stops one of them
+    # with an error).
     def with_claims_lock(&block)
+      done = false
       Enliterator::Claim.transaction(requires_new: true) do
         connection = Enliterator::Claim.connection
         name       = "enliterator_claims:#{self.class.polymorphic_name}:#{id}"
         connection.execute("SELECT pg_advisory_xact_lock(hashtextextended(#{connection.quote(name)}, 0))")
         Enliterator::Claim.uncached(&block)
-      end
+      end.tap { done = true }
+    ensure
+      # Rails keeps rolled-back claims in memory as new ones, and would write them
+      # the next time the host saves this record.
+      enliterator_claims.reset unless done
     end
 
     # Locked-claim import. Seed structured host metadata as a
