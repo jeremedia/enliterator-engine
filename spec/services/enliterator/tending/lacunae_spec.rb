@@ -143,6 +143,53 @@ RSpec.describe "Enliterator::Tending::Visitor lacunae (staffing path)" do
       expect(open_lacunae.find_by(key: "authored_by")).to be_nil
     end
 
+    # One answer may name a required key more than once. An entry with a value counts,
+    # whatever empty entry or DELETE stands beside it.
+    describe "when one answer names the required key twice" do
+      def answer!(*entries)
+        route!(LacStub.new(tier: "cheap", claims: entries.map { |op, value| { "key" => "authored_by", "op" => op, "value" => value } }))
+        tend!
+      end
+
+      def live_values = widget.enliterator_claims.live.where(key: "authored_by").map(&:value)
+
+      { "a DELETE" => [ "DELETE", nil ], "an empty ADD" => [ "ADD", "" ],
+        "an empty UPDATE" => [ "UPDATE", "" ], "an empty NOOP" => [ "NOOP", nil ] }.each do |name, empty|
+        it "keeps the value when #{name} follows it" do
+          visit = answer!([ "ADD", "Jane Doe" ], empty)
+          expect(live_values).to eq([ "Jane Doe" ])
+          expect(open_lacunae).to be_empty
+          expect(visit.reload.reconciliation).not_to have_key("required_unmet")
+        end
+
+        it "keeps the value, and only the value, when #{name} comes before it" do
+          answer!(empty, [ "ADD", "Jane Doe" ])
+          expect(live_values).to eq([ "Jane Doe" ])
+          expect(open_lacunae).to be_empty
+        end
+      end
+
+      it "closes a standing gap when the value comes first" do
+        answer!([ "ADD", "" ])
+        expect(open_lacunae.count).to eq(1)
+        answer!([ "ADD", "Jane Doe" ], [ "DELETE", nil ])
+        expect(open_lacunae).to be_empty
+      end
+
+      it "still replaces the old value when a DELETE comes before the new one" do
+        old = seed_good!
+        answer!([ "DELETE", nil ], [ "ADD", "John Roe" ])
+        expect(live_values).to eq([ "John Roe" ])
+        expect(old.reload.status).to eq("superseded")
+      end
+
+      it "leaves a good claim alone when every entry is empty" do
+        seed_good!
+        answer!([ "UPDATE", "" ], [ "DELETE", nil ])
+        expect(live_values).to eq([ "Jane Doe" ])
+      end
+    end
+
     it "CLOSES an open lacuna when a later visit supplies the value" do
       route!(LacStub.new(tier: "cheap", claims: [ { "key" => "authored_by", "op" => "ADD", "value" => "" } ]))
       tend!

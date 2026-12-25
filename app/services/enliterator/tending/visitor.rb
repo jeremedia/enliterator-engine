@@ -603,28 +603,28 @@ module Enliterator
       # check, deliberately NOT `required_terms_unmet?` (visit-only) — reusing that
       # would clobber a prior good claim. Returns the (possibly reduced) claim set.
       def apply_lacunae!(claims, parsed:, required:, visit:)
-        proposed = {}
-        Array(claims).each do |c|
-          next unless c.is_a?(Hash)
-          proposed[(c["key"] || c[:key]).to_s] = c
-        end
+        # One answer may name a key more than once, so all its entries are kept, in order.
+        proposed = Array(claims).grep(Hash).group_by { |c| (c["key"] || c[:key]).to_s }
         absences = absences_index(parsed)
 
         drop = []
         Array(required).map(&:to_s).each do |key|
-          pc     = proposed[key]
-          pc_val = pc && (pc.key?("value") ? pc["value"] : pc[:value])
-          pc_op  = pc ? (pc["op"] || pc[:op]).to_s.upcase : nil
-          live   = live_claim_for(key)
+          entries = proposed.fetch(key, [])
+          live    = live_claim_for(key)
 
           # A required key must never be blanked or DELETEd by this visit: drop any
           # blank-valued or op=DELETE proposed claim for it BEFORE reconcile! —
           # UNCONDITIONALLY (not only when unmet), so a prior GOOD live claim is
           # protected from a blank/DELETE supersede even in the satisfied branch
           # (round-6 hazard: DELETE-on-good). An omitted key has nothing to drop.
-          drop << key if pc && (pc_op == "DELETE" || blank_value?(pc_val))
+          # Only the empty entry itself goes, never one with a value beside it. A
+          # DELETE with a value after it is a replacement, and stays.
+          last_value     = entries.rindex { |c| supplies_value?(c) }
+          visit_supplies = !last_value.nil?
+          drop.concat(entries.reject.with_index { |c, i|
+            supplies_value?(c) || (delete_op?(c) && visit_supplies && i < last_value)
+          })
 
-          visit_supplies = pc && pc_op != "DELETE" && !blank_value?(pc_val)
           live_satisfies = live && !blank_value?(live.value)
 
           if visit_supplies || live_satisfies
@@ -673,7 +673,14 @@ module Enliterator
         end
 
         return claims if drop.empty?
-        Array(claims).reject { |c| c.is_a?(Hash) && drop.include?((c["key"] || c[:key]).to_s) }
+        Array(claims).reject { |c| drop.any? { |d| d.equal?(c) } }
+      end
+
+      def delete_op?(claim) = (claim["op"] || claim[:op]).to_s.strip.upcase == "DELETE"
+
+      # A proposed claim that asserts a fact: a value, and not a DELETE.
+      def supplies_value?(claim)
+        !delete_op?(claim) && !blank_value?(claim.key?("value") ? claim["value"] : claim[:value])
       end
 
       # {term => {diagnosis:, note:}} parsed from a model's `absences` array (the
