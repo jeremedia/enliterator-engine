@@ -18,6 +18,9 @@ module Enliterator
   # doesn't: "Jane Doe" does not stand in "Jane Doering", "acceptable" not in
   # "un-\nacceptable", "compliant" not in "non-compliant", "we can" not in "we can't",
   # "5 percent" not in "-5 percent" or "2.5 percent", "500 people" not in "12 500 people".
+  # Beside a number only what is known to end one may stand (NUMBER_BEGINS, NUMBER_ENDS);
+  # every other character means "not found". A refusal costs a citation, a wrong find
+  # makes a false one.
   #
   # A passage may leave something out, marked with "…": the pieces must stand in
   # order, each at most MAX_GAP characters after the one before.
@@ -26,7 +29,8 @@ module Enliterator
   class PassageFinder
     # at, chars: the whole stretch in the source, omitted parts included.
     # quote: the source's own words, with " … " where the passage left something out.
-    # pieces: [at, chars] of each piece. occurrences: how often the passage stands there.
+    # pieces: [at, chars] of each piece. occurrences: how often the passage stands there,
+    # overlapping places counted once.
     Place = Data.define(:at, :chars, :quote, :pieces, :occurrences)
 
     MIN_CHARS  = 20
@@ -52,6 +56,16 @@ module Enliterator
     NUMBER   = /\p{Nd}+(?:[.,]\p{Nd}+)*/
     # Letters, accents and digits of scripts that put spaces between words.
     WORD     = /[[\p{L}\p{M}\p{N}]&&[^\p{Han}\p{Hiragana}\p{Katakana}\p{Thai}\p{Lao}\p{Khmer}\p{Myanmar}]]/
+
+    # Right before a number: the start, a space, an opening mark, a sign of currency or
+    # count, a letter of a script without spaces, a long dash. Never when another number
+    # stands directly before that.
+    NUMBER_BEGINS = "(?<=\\A|[ \"'(\\[{€$£¥#№§]|[\\p{Han}\\p{Hiragana}\\p{Katakana}\\p{Thai}\\p{Lao}\\p{Khmer}\\p{Myanmar}]|#{LONG_DASH}|--)" \
+                    "(?<!\\p{N}[^ ])(?<!\\p{N}--)(?<!-[€$£¥])(?<!\\p{Sm} )(?<![负負])"
+    # Right after one: the end, a space, a closing mark or long dash that no number
+    # follows, a unit. Not a space before a group of three digits, a fraction or a sum.
+    NUMBER_ENDS   = "(?=\\z| (?!\\p{Nd}{3}(?!\\p{Nd})|\\p{Nd}+[\\/⁄]|\\p{No}|\\p{Sm})" \
+                    "|[.,;:!?\"')\\]}#{LONG_DASH}]++(?!\\p{N})|--(?!\\p{N})|[%‰°€$£¥](?!-?\\p{N}))"
 
     class << self
       def find(source, passage) = new(source).find(passage)
@@ -168,6 +182,7 @@ module Enliterator
       return nil if pieces.empty?
 
       first, *rest = pieces.map { |piece| matches(pattern_for(piece)) }
+      rest   = reachable(rest)
       places = first.filter_map { |span| follow(span, rest) }
       return nil if places.empty?
 
@@ -184,15 +199,22 @@ module Enliterator
       @folded.to_enum(:scan, pattern).map { Regexp.last_match.byteoffset(0) }
     end
 
-    # The nearest place for each further piece, or nil if one is missing or too far.
+    # A place for every further piece, each within reach of the one before, or nil.
     def follow(span, rest)
-      rest.reduce([ span ]) do |spans, places|
-        from = spans.last.last
-        near = places.bsearch { |place| place.first >= from }
-        return nil if near.nil? || @starts[near.first] - @ends[from - 1] > MAX_GAP
+      rest.reduce([ span ]) { |spans, places| spans << (next_place(spans.last, places) || (return nil)) }
+    end
 
-        spans << near
+    # Of each piece only the places from which all later pieces can be reached. Then the
+    # nearest one is always right, also when the piece stands too early as well.
+    def reachable(rest)
+      rest.reverse.reduce([]) do |later, places|
+        [ later.empty? ? places : places.select { |place| next_place(place, later.first) }, *later ]
       end
+    end
+
+    def next_place((_, from), places)
+      near = places.bsearch { |place| place.first >= from }
+      near if near && @starts[near.first] - @ends[from - 1] <= MAX_GAP
     end
 
     def pattern_for(piece)
@@ -217,20 +239,19 @@ module Enliterator
     # Two hyphens are a typed long dash.
     def edge_before(piece)
       return "" unless piece[0].match?(WORD)
+      return "(?<!#{WORD.source})(?<!#{BROKEN_WORD})(?<!\\A-)(?<![^-]-)" unless piece[0].match?(/\p{N}/)
 
-      edge = "(?<!#{WORD.source})(?<!#{BROKEN_WORD})(?<!\\A-)(?<![^-]-)"
-      return edge unless piece.match?(/\A\p{Nd}/)
-
-      edge += "(?<!#{BROKEN_DASH})(?<![.,\/])(?<!\\p{Nd}#{LONG_DASH})"
-      piece.match?(/\A\p{Nd}{3}(?!\p{Nd})/) ? "#{edge}(?<!\\p{Nd}[ '])" : edge
+      # The rest of a grouped or mixed number: "500" in "12 500", "1/2" in "5 1/2".
+      rest = piece.match?(/\A(?:\p{Nd}{3}(?!\p{Nd})|\p{Nd}+[\/⁄]|\p{No})/)
+      rest ? "#{NUMBER_BEGINS}(?<!\\p{N} )" : NUMBER_BEGINS
     end
 
     # And right after one that ends with a word or number. "Doe's" still holds "Doe".
     def edge_after(char)
       return "" unless char.match?(WORD)
+      return NUMBER_ENDS if char.match?(/\p{N}/)
 
-      edge = "(?!#{WORD.source}|#{BROKEN_WORD}|-#{WORD.source}|'(?!s(?!#{WORD.source}))\\p{L})"
-      char.match?(/\p{Nd}/) ? "#{edge}(?!#{BROKEN_DASH}|[.,\/#{LONG_DASH}]\\p{Nd}|[ ']\\p{Nd}{3}(?!\\p{Nd}))" : edge
+      "(?!#{WORD.source}|#{BROKEN_WORD}|-#{WORD.source}|'(?!s(?!#{WORD.source}))\\p{L})"
     end
   end
 end

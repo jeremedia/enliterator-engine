@@ -97,6 +97,42 @@ RSpec.describe Enliterator::PassageFinder do
     refused "a cut piece beside an omission",   source: "It is un-\nacceptable for the state, said the council.",
             passage: "acceptable for … said the council"
 
+    # Beside a number only what ends a number may stand; whatever else comes is refused.
+    { "a fraction sign" => [ "It rose to 3⁄4 of it.", "It rose to 3", "4 of it" ], "a middle dot" => [ "It rose 3·5 percent.", "It rose 3", "5 percent" ],
+      "an Arabic decimal sign" => [ "بلغت النسبة ٣٫٥ في المئة", "بلغت النسبة ٣", "٥ في المئة" ],
+      "a power of ten" => [ "There are 5×10³ people.", "There are 5", "10³ people" ], "one with spaces" => [ "There are 5 × 10³ people.", "There are 5", "10³ people" ],
+      "a caret" => [ "It is 2^10 bytes.", "It is 2", "10 bytes" ], "a time" => [ "It began at 12:30 sharp.", "It began at 12", "30 sharp" ],
+      "a mixed number" => [ "It is 5 1/2 miles.", "It is 5", "1/2 miles" ], "a mixed number with one sign" => [ "It is 5 ½ miles.", "It is 5", "½ miles" ],
+      "a range with units" => [ "It rose by 5%-10% there.", "It rose by 5", "10% there" ],
+      "a Chinese ten thousand" => [ "共有5万人参加", "共有5", "万人" ],
+      "something unknown" => [ "It is 5¦7 there.", "It is 5", "7 there" ] }.each do |what, (source, head, tail)|
+      refused "the start of a number cut at #{what}", source: source, passage: head
+      refused "the rest of a number cut at #{what}", source: source, passage: tail unless tail == "万人"
+    end
+    # Not a list of examples: every mark, symbol, number sign and invisible character.
+    it "refuses a number cut at any character that stands directly between two numbers" do
+      between = (1..0x1FFFF).lazy.reject { |cp| (0xD800..0xDFFF).cover?(cp) }.map { |cp| [ cp ].pack("U") }
+                            .select { |c| c.match?(/[\p{P}\p{S}\p{N}\p{Cf}]/) }.to_a + [ "...", "--", "点", "万", "年" ]
+      expect(between.size).to be > 5_000
+      cut = between.select do |c|
+        finder = described_class.new("It rose 3#{c}5 percent")
+        finder.find("It rose 3") || finder.find("5 percent")
+      end
+      expect(cut).to be_empty
+    end
+    refused "a negative amount without its sign", source: "It cost -$5 million.", passage: "5 million"
+    refused "a negative number in Chinese",       source: "气温为负5度左右", passage: "5度左右"
+
+    found   "a number before a semicolon or bracket", source: "(It rose to 3); then on.", passage: "It rose to 3"
+    found   "a number before a quotation mark",   source: "He said “then 4”, then 5!", passage: "then 4"
+    found   "a number before a colon and a space", source: "Then 6: and 7.", passage: "Then 6"
+    found   "a number before a unit sign",        source: "It rose to 3% there.", passage: "It rose to 3"
+    found   "a number after a currency sign",     source: "It cost €500 million.", passage: "500 million"
+    found   "a number after a bracket",           source: "Some (12 of them) left.", passage: "12 of them"
+    found   "a number inside Chinese text",       source: "会议共有500人参加。", passage: "500人参加"
+    found   "a number after a hyphen in a list",  source: "- 5 apples\n- 6 pears", passage: "5 apples"
+    found   "a whole mixed number",               source: "It is 5 1/2 miles.", passage: "It is 5 1/2 miles"
+
     found "a sentence after a long dash",       source: "He left—she stayed at home.", passage: "she stayed at home"
     found "a sentence after two hyphens",       source: "He left--she stayed at home.", passage: "she stayed at home"
     found "a sentence before a long dash",      source: "He left the hall—she stayed.", passage: "He left the hall"
@@ -164,6 +200,15 @@ RSpec.describe Enliterator::PassageFinder do
       expect(place.at).to be > 2_000
     end
 
+    it "finds two omissions when the middle piece also stands too early" do
+      filler = "Other matters followed. " * 30
+      text   = "The committee met. The report was signed. #{filler}The report was signed. #{filler}The plan was approved."
+      place  = find(text, "The committee met … The report was signed … The plan was approved")
+      expect(place).to be_present
+      expect(place.pieces[1].first).to be > 600
+      expect(place.pieces.each_cons(2).map { |(at, chars), (after, _)| after - at - chars }).to all(be <= 1_000)
+    end
+
     found "dots at the edges, as a sign of a cut", source: source, passage: "… in the old town hall …", quote: "in the old town hall"
     found "dots that the source has itself", source: "He paused... and then he left.", passage: "He paused... and then"
     found "the same dots written as one character", source: "He paused... and then he left.", passage: "He paused… and then", quote: "He paused... and then"
@@ -176,6 +221,7 @@ RSpec.describe Enliterator::PassageFinder do
     start  = time.call
     expect(finder.find("The council met on Monday … One last word")).to be_present
     expect(finder.find("The council met on Monday … never there at all")).to be_nil
+    expect(finder.find("The council met on Monday … in the old café … and adjourned … One last word")).to be_present
     expect(finder.find("in the old café").occurrences).to eq(8_000)
     expect(time.call - start).to be < 2
   end
