@@ -189,6 +189,48 @@ RSpec.describe "Enliterator::Heartbeat.beat! (v0.15)" do
       expect(llm.decide_calls).to eq(0)
       expect(row.considerer).to eq({})
     end
+
+    # A copy's decisions would be erased by its next import.
+    context "on a copy" do
+      before { Enliterator::LineageEvent.create!(kind: "import", source_label: "the original", created_at: Time.current) }
+
+      def pending!
+        Enliterator::Suggestion.create!(tendable: seed_history!, facet: "policy_analysis", context: crs,
+                                        proposed_key: "affected_states", status: "pending")
+      end
+
+      it "decides nothing, says so on the ledger, and finishes the cycle" do
+        llm = BeatStubLLM.new
+        configure!(llm)
+        proposal = pending!
+        widget!("new")
+
+        row = Enliterator::Heartbeat.beat!(budget: 10_000)
+        expect(llm.decide_calls).to eq(0)
+        expect(proposal.reload.status).to eq("pending")
+        expect(row.considerer).to eq({})
+        expect(row.warnings.grep(/\Aconsiderer: skipped/)).to contain_exactly(a_string_including("copy of the original"))
+        expect(llm.tend_calls).to eq(1)
+        expect(row.error).to be_nil
+        expect(row.finished_at).to be_present
+      end
+
+      it "stays quiet when nothing waits for a decision" do
+        configure!(BeatStubLLM.new)
+        expect(Enliterator::Heartbeat.beat!(budget: 10_000).warnings.grep(/considerer/)).to be_empty
+      end
+
+      it "decides again once it is declared the authority" do
+        llm = BeatStubLLM.new
+        configure!(llm)
+        pending!
+        Enliterator::LineageEvent.declare_authority!
+
+        row = Enliterator::Heartbeat.beat!(budget: 10_000)
+        expect(llm.decide_calls).to eq(1)
+        expect(row.warnings.grep(/considerer/)).to be_empty
+      end
+    end
   end
 
   describe "enqueue mode" do

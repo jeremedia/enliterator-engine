@@ -21,6 +21,11 @@ module Enliterator
   # Raised when an adapter is invoked but the host has not configured/bundled it.
   class ConfigurationError < StandardError; end
 
+  # A vocabulary decision was asked of a deployment that takes no curation (see `curation_writes?`).
+  class CurationRefused < StandardError
+    def for_log = message   # names the deployment, nothing of a record
+  end
+
   class Configuration
     # Adapters (see app/services/enliterator/adapters). When nil, the corresponding
     # Null adapter is used — safe for tests, inert in production (raises on real calls).

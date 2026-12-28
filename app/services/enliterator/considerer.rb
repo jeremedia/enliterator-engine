@@ -51,7 +51,11 @@ module Enliterator
     # Accepts an optional block that is yielded after each batch completes:
     #   consider! { |done, total| ... }
     # No-block callers are byte-identical in behavior.
+    #
+    # Raises CurationRefused on a copy: its next import would erase what is decided here.
     def consider!
+      raise Enliterator::CurationRefused, Enliterator.curation_refusal unless Enliterator.curation_writes?
+
       Enliterator::ProposedTerm.refresh!
       terms = Enliterator::InHouse.outside(adapter) { scoped_terms }
       return empty_summary if terms.empty?
