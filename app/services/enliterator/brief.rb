@@ -121,6 +121,8 @@ module Enliterator
     # belong to — the librarian sessions, not the page turns. Counts are
     # DISTINCT (a part, a record-facet) — escalation chains write junior AND
     # senior visit rows, and counting rows would report a synthesis twice.
+    # A part failed if its last reading did: one that was tried again and read
+    # counts as read only.
     def readings(rows)
       deep = rows.select { |r| r[:reason] == "deep_read" }
       part_rows, record_rows = deep.partition { |r| r[:tendable_type] == "Enliterator::Part" }
@@ -132,7 +134,9 @@ module Enliterator
       {
         records:      (parents.map { |t, i| [ t, i.to_s ] } | synthesized.map { |t, i| [ t, i.to_s ] }).size,
         parts_read:   part_rows.select { |r| r[:completed] }.map { |r| r[:tendable_id] }.uniq.size,
-        parts_failed: part_rows.select { |r| r[:status] == "failed" }.map { |r| r[:tendable_id] }.uniq.size,
+        parts_failed: part_rows.select { |r| %w[succeeded failed].include?(r[:status]) }
+                               .group_by { |r| [ r[:tendable_id], r[:facet] ] }
+                               .select { |_, tries| tries.last[:status] == "failed" }.keys.map(&:first).uniq.size,
         syntheses:    record_rows.select { |r| r[:completed] }
                                  .map { |r| [ r[:tendable_type], r[:tendable_id], r[:facet] ] }.uniq.size,
         tokens:       deep.sum { |r| r[:tokens] }
@@ -168,9 +172,9 @@ module Enliterator
     end
 
     # One pluck feeds headline, rollup, and readings — the Visit table is the
-    # busiest in the engine; read it once.
+    # busiest in the engine; read it once. Oldest first.
     def visit_rows(start)
-      Enliterator::Visit.where("created_at > ?", start)
+      Enliterator::Visit.where("created_at > ?", start).order(:id)
                         .pluck(:facet, :status, :tier, :reason, :tendable_type, :tendable_id, :tokens, :applied)
                         .map do |facet, status, tier, reason, ttype, tid, tokens, applied|
         { facet: facet, status: status, tier: tier, reason: reason,

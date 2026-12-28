@@ -203,7 +203,8 @@ RSpec.describe "in-house only records" do
         it "refuses before the first model is paid, and records no visit" do
           climb!(1)
           expect { expect { secret.tend!(facet: "summary", embedder: null) }
-            .to raise_error(Enliterator::InHouse::Refused) }.not_to change(Enliterator::Visit, :count)
+            .to raise_error(Enliterator::InHouse::Refused, /the model "outside" at tier "second" is not known as in-house/) }
+            .not_to change(Enliterator::Visit, :count)
           expect(inside.seen + outside.seen).to be_empty
         end
 

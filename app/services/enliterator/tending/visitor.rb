@@ -468,7 +468,7 @@ module Enliterator
         tiers.each do |tier|
           adapter = adapter_for(tier)
           refuse_null!(adapter, tier)
-          Enliterator::InHouse.check!(tendable, adapter)
+          Enliterator::InHouse.check!(tendable, adapter, tier: tier)
         end
       end
 
@@ -498,7 +498,7 @@ module Enliterator
         refuse_null!(adapter, tier)
         # The ladder was clamped by the tiers' names. Without a gateway every name
         # leads to the host's one adapter, so the model itself is asked too.
-        Enliterator::InHouse.check!(tendable, adapter)
+        Enliterator::InHouse.check!(tendable, adapter, tier: tier)
         started = Time.current
 
         attrs = {

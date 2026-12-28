@@ -29,6 +29,8 @@ RSpec.describe "A reading that broke off at the second model" do
     end
   end
 
+  include ActiveSupport::Testing::TimeHelpers
+
   let(:junior)   { BreakOffStub.new("junior", confidence: 0.1) }
   let(:senior)   { BreakOffStub.new("senior", confidence: 0.9, broken: true) }
   let(:embedder) { Enliterator::Adapters::Embedder::Null.new }
@@ -66,8 +68,9 @@ RSpec.describe "A reading that broke off at the second model" do
       given
     end
 
-    it "has the record due again at the next run, and no longer once it is read" do
+    it "has the record due again the next day, and no longer once it is read" do
       break_off!
+      travel 1.day - 10.minutes
       expect(due).to include([ widget, "summary" ])
 
       senior.broken = false
@@ -109,6 +112,7 @@ RSpec.describe "A reading that broke off at the second model" do
 
       senior.broken = false
       expect(read!).to include(tended: 2, skipped: 0)
+      expect(Enliterator::Brief.report[:readings]).to include(parts_read: 2, parts_failed: 0)
       expect(Enliterator::Part.where(record: widget).flat_map { |p| p.enliterator_claims.live.pluck(:value) })
         .to eq([ "read by senior" ] * 2)
       expect(read!).to include(tended: 0, skipped: 2)

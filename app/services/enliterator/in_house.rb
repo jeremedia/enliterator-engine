@@ -46,13 +46,14 @@ module Enliterator
 
     def permits?(record, adapter) = !only?(record) || allows?(adapter)
 
-    def check!(record, adapter)
+    def check!(record, adapter, tier: nil)
       return if permits?(record, adapter)
-      raise Refused, refusal(record)
+      model = adapter.respond_to?(:model_id) ? "the model #{adapter.model_id.to_s.inspect}" : "the model"
+      raise Refused, refusal(record, tier ? "#{model} at tier #{tier.to_s.inspect}" : model)
     end
 
-    def refusal(record)
-      "#{record.class.name}/#{record.id} is in-house only, and the model called is not known as in-house. " \
+    def refusal(record, model = "the model")
+      "#{record.class.name}/#{record.id} is in-house only, and #{model} is not known as in-house. " \
       "If it is, put its model_id into on_prem_tiers or let the adapter answer on_prem? with true"
     end
 

@@ -16,6 +16,9 @@ namespace :enliterator do
     facets = Array(config.tending_facets)
     batch   = config.tend_batch_size
     cutoff  = Time.current - config.stale_after
+    # A record whose reading failed waits this long. Under a day, unlike the planner's
+    # pause: after 24 hours, a daily run would find it minutes too young and skip a day.
+    pause   = 20.hours
     logger  = Enliterator.logger
 
     log = ->(msg) { logger ? logger.info("[enliterator:tend] #{msg}") : puts("[enliterator:tend] #{msg}") }
@@ -53,12 +56,22 @@ namespace :enliterator do
             .distinct
             .pluck(:tendable_id)
 
-        pk    = model.primary_key
-        scope = model.all
-        unless fresh_ids.empty?
-          pk_sql = "CAST(#{model.quoted_table_name}.#{model.connection.quote_column_name(pk)} AS TEXT)"
-          scope  = scope.where("#{pk_sql} NOT IN (?)", fresh_ids)
-        end
+        visits  = Enliterator::Visit.where(tendable_type: type_name, facet: facet)
+        failed  = visits.where(status: "failed", context_id: nil).where("created_at > ?", pause.ago)
+                        .distinct.pluck(:tendable_id)
+
+        pk      = "#{model.quoted_table_name}.#{model.connection.quote_column_name(model.primary_key)}"
+        pk_sql  = "CAST(#{pk} AS TEXT)"
+        scope   = model.all
+        scope   = scope.where("#{pk_sql} NOT IN (?)", fresh_ids) unless fresh_ids.empty?
+        held    = failed.empty? ? 0 : scope.where("#{pk_sql} IN (?)", failed).count
+        scope   = scope.where("#{pk_sql} NOT IN (?)", failed) if held.positive?
+
+        # Never tried first, then the longest untried: a record that keeps failing
+        # goes to the back of the line instead of taking the others' places.
+        tries   = visits.group(:tendable_id).select("tendable_id, MAX(created_at) AS last_try")
+        scope   = scope.joins("LEFT JOIN (#{tries.to_sql}) enliterator_tries ON enliterator_tries.tendable_id = #{pk_sql}")
+                       .reorder(Arel.sql("enliterator_tries.last_try ASC NULLS FIRST, #{pk}"))
 
         # Pull one extra to detect whether the batch cap truncated the candidates.
         candidates = scope.limit(batch + 1).to_a
@@ -73,6 +86,7 @@ namespace :enliterator do
         total_enqueued += enqueued
 
         note = capped ? " (cap #{batch} hit — more stale records remain for this model/facet)" : ""
+        note += "; #{held} held back, failed less than #{pause.in_hours.to_i} h ago" if held.positive?
         log.call("#{type_name} / #{facet}: enqueued #{enqueued}#{note}")
       end
     end
