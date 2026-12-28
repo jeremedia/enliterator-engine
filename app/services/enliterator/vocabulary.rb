@@ -50,8 +50,11 @@ module Enliterator
     end
 
     # Terms a curator AUTHORIZED for this facet — visible from `context` (its
-    # own + ancestors + root NULL) — with a description (the term's considerer
-    # rationale, else a default). {} when none.
+    # own + ancestors + root NULL) — with a description: the considerer's reason
+    # where it argued for the term, else a default. {} when none. A reason to
+    # reject or map the term says why NOT to use it, so it is no description.
+    # Nor is the reader's own rationale: it speaks of one record, which may be
+    # one that this vocabulary's readers must not see.
     def approved_extension(facet, context: nil)
       terms = Enliterator::Suggestion
                 .where(facet: facet.to_s, status: "approved",
@@ -59,7 +62,9 @@ module Enliterator
                 .distinct.pluck(:proposed_key)
       return {} if terms.empty?
 
-      descs = Enliterator::ProposedTerm.where(proposed_key: terms).pluck(:proposed_key, :recommended_rationale).to_h
+      descs = Enliterator::ProposedTerm.where(proposed_key: terms)
+                .where("recommended_decision IS NULL OR recommended_decision = 'approve'")
+                .pluck(:proposed_key, :recommended_rationale).to_h
       terms.each_with_object({}) { |t, h| h[t] = descs[t].presence || DEFAULT_DESCRIPTION }
     end
 
