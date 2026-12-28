@@ -30,4 +30,32 @@ RSpec.describe Enliterator::TendingVisitJob do
       .with(facet: "summary", context: nil, heartbeat: nil, reason: "sweep")
     described_class.new.perform(widget, "summary", nil, heartbeat_id: -1, reason: "sweep")
   end
+
+  describe "when a reading fails" do
+    include ActiveJob::TestHelper
+
+    let(:logged) { [] }
+
+    def tries(error)
+      allow(Enliterator).to receive(:logger).and_return(double("logger").tap { |l|
+        %i[info warn error debug].each { |m| allow(l).to receive(m) { |text = nil| logged << text.to_s } }
+      })
+      count = 0
+      allow_any_instance_of(Widget).to receive(:tend!) { count += 1; raise error }
+      perform_enqueued_jobs { described_class.perform_later(widget, "summary") }
+      count
+    rescue error.class, Minitest::UnexpectedError
+      count
+    end
+
+    it "because of a setting, it is tried once and says why" do
+      expect(tries(Enliterator::ConfigurationError.new("no tier may run it"))).to eq(1)
+      expect(logged.grep(/Widget\/#{widget.id} summary not tended.*Enliterator::ConfigurationError/).size).to eq(1)
+      expect(tries(Enliterator::InHouse::Refused.new("in-house only"))).to eq(1)
+    end
+
+    it "for another reason, it is tried three times as before" do
+      expect(tries(RuntimeError.new("hiccup"))).to eq(3)
+    end
+  end
 end

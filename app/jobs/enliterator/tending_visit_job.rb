@@ -15,6 +15,14 @@ module Enliterator
     # Transient failures (LLM/network/embedder hiccups) get a few backoff retries.
     retry_on StandardError, wait: :polynomially_longer, attempts: 3
 
+    # A setting is wrong (no permitted model, an in-house record and only an outside
+    # one): the next try would fail in the same way.
+    discard_on Enliterator::ConfigurationError do |job, error|
+      record, facet = job.arguments
+      Enliterator.logger&.error("[enliterator] #{record.class}/#{record.id} #{facet} not tended, and not tried again: " \
+                                "#{error.class}: #{Enliterator.log_message(error)}")
+    end
+
     # If the record was deleted between enqueue and run, there's nothing to tend.
     discard_on ActiveJob::DeserializationError
 

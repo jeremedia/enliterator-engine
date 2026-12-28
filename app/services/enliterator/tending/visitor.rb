@@ -437,13 +437,17 @@ module Enliterator
 
       # ---- staffing helpers ------------------------------------------------
 
+      # One model per tier for the whole climb: the one that was asked about is the
+      # one that is called.
+      def adapter_for(tier) = (@adapters ||= {})[tier.to_s] ||= Enliterator.llm(tier: tier)
+
       # The candidate vocabulary is resolved once for the whole climb, so one model
       # outside is enough to leave out what in-house only records proposed. The models
       # decide, not the tiers' names (run_tier_visit).
       def candidates_for(allowed, contract)
         read = -> { Enliterator::Vocabulary.candidates_for(facet, context: context, established: contract) }
         return read.call unless Enliterator::InHouse.in_use?
-        return read.call if allowed.all? { |tier| Enliterator::InHouse.allows?(Enliterator.llm(tier: tier)) }
+        return read.call if allowed.all? { |tier| Enliterator::InHouse.allows?(adapter_for(tier)) }
 
         shown = Enliterator::InHouse.outside(&read)
         log_left_out(candidates: (Array(read.call).pluck(:proposed_key) - Array(shown).pluck(:proposed_key)).size)
@@ -457,7 +461,7 @@ module Enliterator
       # escalation linkage). Does NOT reconcile — the loop decides which visit
       # writes. Returns [visit, parsed].
       def run_tier_visit(tier:, step:, escalated_from:, proposed_by_lower:, contract: nil, required: nil, candidates: nil, scope_notes: nil)
-        adapter = Enliterator.llm(tier: tier)
+        adapter = adapter_for(tier)
         log_event("resolve", tier: tier, adapter: adapter.class.name, model_id: adapter.model_id,
                              facet: facet, tendable: tendable_ref, step: step)
         refuse_null!(adapter, tier)

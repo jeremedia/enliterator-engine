@@ -18,7 +18,10 @@ module Enliterator
   # No model carries the mark ⇒ nothing here runs a query or opens a scope.
   module InHouse
     # A model was about to be given a record it may not see.
-    class Refused < ConfigurationError; end
+    class Refused < ConfigurationError
+      # Its messages hold a class, an id and what to do, nothing of a record's content.
+      def for_log = message
+    end
 
     MARK = :enliterator_on_prem_only?
     LIST = :enliterator_on_prem_only
@@ -49,7 +52,8 @@ module Enliterator
     end
 
     def refusal(record)
-      "#{record.class.name}/#{record.id} is in-house only, and this model is not one of on_prem_tiers"
+      "#{record.class.name}/#{record.id} is in-house only, and the model called is not known as in-house. " \
+      "If it is, put its model_id into on_prem_tiers or let the adapter answer on_prem? with true"
     end
 
     # Run the block with the marked records out of sight, unless every one of

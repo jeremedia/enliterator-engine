@@ -160,6 +160,23 @@ RSpec.describe "in-house only records" do
         expect(outside.seen.size).to eq(1)
       end
 
+      it "says in the log what is wrong and what to do, without the record's text" do
+        every_tier_is!(outside)
+        error = secret.tend!(facet: "summary", embedder: null) rescue $!
+        expect(Enliterator.log_message(error)).to match(%r{Widget/#{secret.id} is in-house only.*on_prem_tiers.*on_prem\?})
+        expect(Enliterator.log_message(error)).not_to include(WORD)
+      end
+
+      it "asks and calls the same model, whatever a second look would give" do
+        policy!(first: "inside", ladder: %w[inside])
+        Enliterator.configuration.read_time_warrant = true
+        given = [ inside, outside ]
+        allow(Enliterator).to receive(:llm).with(tier: "inside") { given.shift || outside }
+        open.tend!(facet: "summary", embedder: null)
+        expect(inside.seen.size).to eq(1)
+        expect(outside.seen).to be_empty
+      end
+
       it "reads if that model is in-house, by its own name or its own answer" do
         every_tier_is!(inside)
         secret.tend!(facet: "summary", embedder: null)
