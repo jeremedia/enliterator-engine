@@ -486,8 +486,7 @@ module Enliterator
       end
 
       def on_prem_only?(tendable)
-        tendable.respond_to?(:enliterator_on_prem_only?) &&
-          !!tendable.enliterator_on_prem_only?
+        Enliterator::InHouse.only?(tendable)
       end
 
       # The model may flag a need to escalate in its structured output. The Visitor

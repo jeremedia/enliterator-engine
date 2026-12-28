@@ -14,6 +14,9 @@ module Enliterator
       # text yields identical vectors (distance 0.0), different text yields stable,
       # well-separated vectors.
       class Null < Base
+        # Computed here; the text goes nowhere.
+        def on_prem? = true
+
         def model_id
           "null"
         end

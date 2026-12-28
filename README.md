@@ -686,9 +686,47 @@ never informative — without pretending to be a guarantee.
 
 **Constraints.** A tendable answering `enliterator_on_prem_only? => true` has its
 ladder clamped to `on_prem_tiers` and never routes off-prem, even on escalation.
+The other paths are listed below, under in-house only records.
 `validate!(available_aliases)` (against `GET /v1/models`) fails fast at boot if
 the policy names an unknown alias. When the host configures no staffing,
 `Policy.default` routes every facet to a single tier so the engine still runs.
+
+**In-house only records.** Mark them on the model, both ways, and name the tiers that may read them:
+
+```ruby
+scope :enliterator_on_prem_only, -> { where(restricted: true) }  # which records
+def enliterator_on_prem_only? = restricted?                      # this record?
+# in the staffing policy:
+on_prem_tiers ["local", "local-embed"]
+```
+
+Their text, and what was learned from it, then reaches no model outside `on_prem_tiers`:
+
+| Path | With a model outside |
+|---|---|
+| Tending, deep reading (sections carry the mark) | runs at an in-house tier, or fails and says so |
+| Neighbours, candidate vocabulary for another record | left out |
+| Section embeddings | skipped and logged; an embedder counts by its `model_id` |
+| Audit, audit repeat, census | skipped and counted |
+| Conservator, considerer | their titles, notes and proposals are left out |
+| Chat, single-shot and with tools | they don't exist for that turn |
+| `POST /mcp` | they don't exist: the engine can't know which model is asking |
+| Bake-off, first impression, trajectory judge | left out, or refused |
+
+**Each name in `on_prem_tiers` has to stay in-house at the gateway too.** The engine sees only the
+name: give such an alias no fallback to an outside model in LiteLLM. An embedder counts by its
+`model_id`, so its name has to be in the list as well. Without a gateway every tier leads to
+`llm_adapter`, and then that adapter's own `model_id` has to be in the list.
+
+A record that is marked later can still show in the collection's portrait (chat, `/mcp`) for up to
+five minutes, until the cached portrait is made again. What models outside have read before the
+mark was set can't be taken back.
+
+Chat, the considerer and `/mcp` read the whole collection, so they need the scope as well as the
+method and refuse without it (a heartbeat skips the considerer then, with a warning). Tools that don't honor an audience scope don't run there either. An adapter of
+your own can answer `on_prem?` itself. Not covered: embeddings the host makes itself, tools the host
+adds, a portrait the host hands to `Conversation.new(synopsis:)`, and what an in-house model wrote about
+*another* record after reading a marked one.
 
 **Back-compat.** Injecting `llm:` into the Visitor (the v0.1 path) bypasses
 staffing entirely: one visit, direct write, claims `draft`. When `staffing` is

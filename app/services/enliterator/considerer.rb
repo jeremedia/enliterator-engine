@@ -53,7 +53,7 @@ module Enliterator
     # No-block callers are byte-identical in behavior.
     def consider!
       Enliterator::ProposedTerm.refresh!
-      terms = scoped_terms
+      terms = Enliterator::InHouse.outside(adapter) { scoped_terms }
       return empty_summary if terms.empty?
 
       canonical   = canonical_keys
@@ -82,10 +82,15 @@ module Enliterator
     # The open terms whose PENDING proposals live in the current scope (pressure
     # itself stays a global signal on ProposedTerm).
     def scoped_terms
-      pending_keys = Enliterator::Suggestion.pending
+      pending_keys = Enliterator::Suggestion.visible.pending
                        .where(context_id: @context&.id)
                        .distinct.pluck(:proposed_key)
-      Enliterator::ProposedTerm.open.by_pressure.where(proposed_key: pending_keys).to_a
+      terms = Enliterator::ProposedTerm.open.by_pressure.where(proposed_key: pending_keys).to_a
+      return terms unless Enliterator::MemberScope.active?
+
+      # The stored samples may come from a record out of sight: show ones that don't.
+      samples = Enliterator::Suggestion.samples(terms.map(&:proposed_key))
+      terms.each { |t| t.sample_rationale, t.sample_example = samples[t.proposed_key] }
     end
 
     def adapter

@@ -69,6 +69,7 @@ module Enliterator
 
       gen        = Generator.new(llm: llm)
       judge      = Judge.new(llm: llm)
+      records    = readable(records, [ gen.adapter, judge.adapter, *(llm || tiers.map { |t| Enliterator.llm(tier: t) }) ], log)
       full_text  = Enliterator.configuration.first_impression_full_text
 
       runs = []
@@ -99,6 +100,15 @@ module Enliterator
         end
       end
       Report.build(runs)
+    end
+
+    # A run shows each record to all of its models, so an in-house only record is
+    # in it only when all of them are in-house.
+    def readable(records, models, log)
+      kept = records.select { |r| models.all? { |m| Enliterator::InHouse.permits?(r, m) } }
+      left = records.size - kept.size
+      log&.call("left out #{left} in-house only record(s): not every model of this run is in-house") if left.positive?
+      kept
     end
 
     # Sample N records with live understanding-claims in the context, deterministically

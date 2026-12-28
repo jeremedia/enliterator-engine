@@ -80,6 +80,7 @@ module Enliterator
       # adapter's model_id, applied: true) — no v0.1 assertion depends on them.
       def call_back_compat
         adapter = @injected_llm
+        Enliterator::InHouse.check!(tendable, adapter)
         started = Time.current
         visit = tendable.enliterator_visits.create!(
           facet:         facet,
@@ -97,7 +98,7 @@ module Enliterator
         begin
           state     = tendable.literacy_state(facet: facet, context: context)
           @state_claim_ids = tendable.literacy_claim_ids(context: context)   # v0.76
-          neighbors = nearest_neighbors(tendable, limit: 5)
+          neighbors = neighbors_for(adapter)
 
           text = tendable.enliterator_text(facet: facet)   # v0.75: hoisted for the digest stamp
           response = adapter.tend(
@@ -173,7 +174,7 @@ module Enliterator
         # suggestions, so there is nothing to affirm); `established: contract` reuses
         # the contract already resolved above. nil ⇒ byte-identical, kwarg omitted.
         candidates = if Enliterator.configuration.read_time_warrant && contract
-                       Enliterator::Vocabulary.candidates_for(facet, context: context, established: contract)
+                       candidates_for(allowed, contract)
                      end
 
         # v0.74: SKOS scope notes (value exclusions + key preconditions) —
@@ -421,7 +422,36 @@ module Enliterator
 
       private
 
+      # The neighbours this adapter may read: an in-house only record is not
+      # shown to a model outside.
+      def neighbors_for(adapter)
+        near, barred = nearest_neighbors(tendable, limit: 5).partition { |n| Enliterator::InHouse.permits?(n, adapter) }
+        log_left_out(neighbours: barred.size)
+        near
+      end
+
+      # How much an outside model was not shown, never which records.
+      def log_left_out(**counts)
+        log_event("in_house_left_out", facet: facet, tendable: tendable_ref, **counts) if counts.values.any?(&:positive?)
+      end
+
       # ---- staffing helpers ------------------------------------------------
+
+      # The candidate vocabulary is resolved once for the whole climb, so one model
+      # outside is enough to leave out what in-house only records proposed. The models
+      # decide, not the tiers' names (run_tier_visit).
+      def candidates_for(allowed, contract)
+        read = -> { Enliterator::Vocabulary.candidates_for(facet, context: context, established: contract) }
+        return read.call unless Enliterator::InHouse.in_use?
+        return read.call if allowed.all? { |tier| Enliterator::InHouse.allows?(Enliterator.llm(tier: tier)) }
+
+        shown = Enliterator::InHouse.outside(&read)
+        log_left_out(candidates: (Array(read.call).pluck(:proposed_key) - Array(shown).pluck(:proposed_key)).size)
+        shown
+      rescue Enliterator::InHouse::Refused => e
+        Enliterator.logger&.warn("[enliterator] no candidate vocabulary shown (in-house only records, no scope of them): #{Enliterator.log_message(e)}")
+        nil
+      end
 
       # Run one tending at a tier, recording the Visit (tier, tokens, raw,
       # escalation linkage). Does NOT reconcile — the loop decides which visit
@@ -431,6 +461,9 @@ module Enliterator
         log_event("resolve", tier: tier, adapter: adapter.class.name, model_id: adapter.model_id,
                              facet: facet, tendable: tendable_ref, step: step)
         refuse_null!(adapter, tier)
+        # The ladder was clamped by the tiers' names. Without a gateway every name
+        # leads to the host's one adapter, so the model itself is asked too.
+        Enliterator::InHouse.check!(tendable, adapter)
         started = Time.current
 
         attrs = {
@@ -463,7 +496,7 @@ module Enliterator
           # prompt presents them explicitly (Base#build_user pulls this key out).
           state = state.merge("proposed_by_lower_tier" => proposed_by_lower) if proposed_by_lower
 
-          neighbors = nearest_neighbors(tendable, limit: 5)
+          neighbors = neighbors_for(adapter)
           tags      = spend_tags(tier: tier, step: step)
           # v0.75: hoisted so the finalize can stamp the warrant paper — the
           # digest of the FULL text THIS visit's reader was given. Deliberately

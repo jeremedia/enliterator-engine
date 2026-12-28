@@ -8,6 +8,9 @@ module Enliterator
       # reconciliation, so a Visit still records cleanly (status succeeded, zero
       # claims changed) without depending on any provider gem or credentials.
       class Null < Base
+        # Sends nothing anywhere.
+        def on_prem? = true
+
         def model_id
           "null"
         end

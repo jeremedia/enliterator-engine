@@ -19,6 +19,8 @@ module Enliterator
     SNIPPET   = 280      # chars of record text used as an identifying snippet
     VALUE_MAX = 200      # chars per claim value in the prompt
 
+    # +synopsis+: a portrait of the caller's own. It goes to the model as it is, so the
+    # caller answers for what is in it (audience scope, in-house only records).
     def initialize(llm: nil, embedder: Enliterator.embedder, synopsis: nil,
                    retrieve_k: 5, history_cap: 6, context: nil)
       @llm         = llm
@@ -38,8 +40,11 @@ module Enliterator
       adapter  = resolve_llm
       degraded = null_degraded(adapter)
 
-      records  = retrieve(question)
-      messages = build_messages(question, history, records)
+      # In-house only records are out of sight unless the model is in-house.
+      records, messages = Enliterator::InHouse.outside(adapter) do
+        found = retrieve(question)
+        [ found, build_messages(question, history, found) ]
+      end
 
       answer = adapter.converse(
         messages: messages,
@@ -56,9 +61,11 @@ module Enliterator
       }
     end
 
-    # The self-portrait used to ground the conversation (memoized per instance).
+    # The self-portrait used to ground the conversation (memoized per instance
+    # and per audience: one built outside a scope never serves inside it).
     def synopsis
-      @synopsis ||= Enliterator::Synopsis.build(context: @context)
+      return @synopsis if @synopsis
+      (@portraits ||= {})[Enliterator::MemberScope.digest] ||= Enliterator::Synopsis.build(context: @context)
     end
 
     private

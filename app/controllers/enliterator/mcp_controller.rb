@@ -74,7 +74,8 @@ module Enliterator
     def tools_call(message)
       name = message.dig("params", "name").to_s
       args = message.dig("params", "arguments") || {}
-      payload = Enliterator::Mcp.dispatch(name, args)
+      # Nothing says which model is asking, so in-house only records are out of sight.
+      payload = Enliterator::InHouse.outside { Enliterator::Mcp.dispatch(name, args) }
       render_result(message, {
         content: [ { type: "text", text: JSON.pretty_generate(payload) } ],
         isError: false
