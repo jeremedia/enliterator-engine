@@ -12,6 +12,22 @@ module Enliterator
       validates :token, presence: true, uniqueness: true
 
       SOURCES = %w[live eval].freeze
+
+      # The token opens a conversation for reading: it stands in the replay link and is
+      # passed on with it. Adding to the conversation takes a TICKET, the token signed by
+      # this app. The chat page gets one for a new conversation each time it is rendered,
+      # and no link holds it. So a browser can neither choose a token nor add to a
+      # conversation it only has the link of.
+      class << self
+        def new_ticket = tickets.generate(SecureRandom.uuid)
+
+        # The token in a ticket, or nil if this app didn't sign it.
+        def token_in(ticket) = tickets.verified(ticket.to_s)
+
+        private
+
+        def tickets = Rails.application.message_verifier("enliterator/chat/conversation")
+      end
     end
   end
 end
