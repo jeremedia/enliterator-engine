@@ -825,7 +825,9 @@ end
 For a key that holds **one** value, a new value replaces the old claim, also when the
 reader sends ADD. For a key that holds **several**, ADD adds its terms to the standing
 list and UPDATE replaces the whole list; readers are told so in the prompt. All entries
-of one answer for a key count together. A reading never changes a locked claim. A
+of one answer for a key count together. A model that can't be told, because its `tend`
+takes no `holds_several:`, has its answer for these keys written as if they had no mark,
+and the log says `several_not_told`. A reading never changes a locked claim. A
 person's correction replaces every live claim of the key, locked ones included.
 
 A line inside a `context` block wins over its parents' for the keys it names.

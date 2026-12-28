@@ -103,11 +103,16 @@ module Enliterator
           neighbors = nearest_neighbors(tendable, limit: 5)
 
           text = tendable.enliterator_text(facet: facet)   # v0.75: hoisted for the digest stamp
+          # This path passes no vocabulary. Only the keys that hold several are named, if
+          # the host has marked any, because their entries are written by a rule of their own.
+          several = Enliterator::Vocabulary.several_keys_for(nil, context: context)
+          marks   = tell_several?(adapter, several) ? { holds_several: several } : {}
           response = adapter.tend(
             text:      text,
             facet:    facet,
             state:     state,
-            neighbors: neighbors
+            neighbors: neighbors,
+            **marks
           )
           parsed = response.parsed || {}
 
@@ -417,14 +422,14 @@ module Enliterator
           recon[:deleted] << key
         when :write
           confidences = step.from.map { |e| e[:raw]["confidence"] || e[:raw][:confidence] }
-          verified    = step.from.zip(confidences).all? { |e, c| claim_status(may_verify: may_verify, confidence: c, raw: e[:raw]) == "verified" }
+          statuses    = step.from.zip(confidences).map { |e, c| claim_status(may_verify: may_verify, confidence: c, raw: e[:raw]) }
           if step.joined
             confidences << standing.confidence
-            verified &&= standing.status == "verified"
+            statuses    << standing.status
           end
           fresh = create_claim(
             key: key, value: step.value, confidence: confidences.compact.min, visit: visit,
-            attributed_to: attributed_to, tier: tier, status: verified ? "verified" : "draft",
+            attributed_to: attributed_to, tier: tier, status: statuses.min_by { |status| Enliterator::Claim::STATUSES.index(status) },
             derived_from: standing ? [ { "type" => "claim", "id" => standing.id } ] : []
           )
           standing&.supersede!(fresh)
@@ -847,8 +852,18 @@ module Enliterator
         # visit or a flag-off host omits the kwarg entirely ⇒ the adapter's default
         # `source_changed: false` ⇒ byte-identical prompt.
         kwargs[:source_changed] = true   if source_changed  && adapter_accepts_kwarg?(adapter, :source_changed)
-        kwargs[:holds_several] = holds_several if holds_several && adapter_accepts_kwarg?(adapter, :holds_several)
+        kwargs[:holds_several] = holds_several if tell_several?(adapter, holds_several)
         adapter.tend(**kwargs)
+      end
+
+      # Can this reader be told which keys hold several values? One that can't knows only
+      # the general rule and would replace a list by its one new term. So for its answer
+      # those keys are written as if they had no mark (holding_for).
+      def tell_several?(adapter, keys)
+        told = keys.present? && adapter_accepts_kwarg?(adapter, :holds_several)
+        @several_untold = keys.present? && !told
+        log_event("several_not_told", facet: facet, tendable: tendable_ref, adapter: adapter.class.name, keys: keys.size) if @several_untold
+        told
       end
 
       def adapter_accepts_kwarg?(adapter, name)
@@ -1186,7 +1201,12 @@ module Enliterator
               "the ladder, or read the record in parts (Tending::Reading)."
       end
 
-      def holding_for(key) = Enliterator::Vocabulary.holding_for(key, context: context)
+      # Is the key marked, and how? A key that holds several counts as unmarked while the
+      # reader could not be told (tell_several?).
+      def holding_for(key)
+        holding = Enliterator::Vocabulary.holding_for(key, context: context)
+        holding unless holding == :several && @several_untold
+      end
 
       def live_claim_for(key)
         tendable.enliterator_claims.live.find_by(key: key, context_id: context&.id)

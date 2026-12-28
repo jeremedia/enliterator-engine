@@ -102,6 +102,13 @@ RSpec.describe "One value or several (keys_hold)" do
       "add, all terms there, several"       => [ "terms", %w[a b], [ [ "ADD", %w[b] ] ], :stays ],
       "add, terms in other case, several"   => [ "terms", %w[Fema b], [ [ "ADD", [ " FEMA " ] ] ], :stays ],
       "replace, the same list, several"     => [ "terms", %w[a b], [ [ "UPDATE", %w[a b] ] ], :stays ],
+      "replace, other case, several"        => [ "terms", %w[Fema b], [ [ "UPDATE", [ " FEMA ", "b" ] ] ], :stays ],
+      "replace, other order, several"       => [ "terms", %w[a b], [ [ "UPDATE", %w[b a] ] ], :stays ],
+      "replace, a plain value by itself"    => [ "terms", "a", [ [ "UPDATE", %w[A] ] ], :stays ],
+      "several: replace keeps the spelling" => [ "terms", %w[Fema b], [ [ "UPDATE", %w[c FEMA] ] ], %w[c Fema] ],
+      "one: another spelling is a new value" => [ "title", "Fema", [ %w[UPDATE FEMA] ], "FEMA" ],
+      "several: UPDATE object, ADD term"    => [ "terms", %w[a], [ [ "UPDATE", { "term" => "b" } ], %w[ADD c] ], %w[c] ],
+      "several: ADD term, UPDATE object"    => [ "terms", %w[a], [ %w[ADD c], [ "UPDATE", { "term" => "b" } ] ], %w[c] ],
       "one: a value, by ADD"                => [ "title", "a", [ %w[ADD b] ], "b" ],
       "one: a value, by UPDATE"             => [ "title", "a", [ %w[UPDATE b] ], "b" ],
       "one: a value beside a DELETE"        => [ "title", "a", [ [ "DELETE" ], %w[ADD b] ], "b" ],
@@ -162,6 +169,36 @@ RSpec.describe "One value or several (keys_hold)" do
       stand!("terms", %w[x], confidence: 0.9, status: "draft").tap { |c| live("terms").first.supersede!(c) }
       answer!("terms", [ "ADD", "y", 0.95 ])
       expect(live("terms").first).to have_attributes(confidence: 0.9, status: "draft")
+    end
+
+    # With audit_warrant a model's confident claim is `asserted`; without it, `verified`.
+    { true => "asserted", false => "verified" }.each do |audit_warrant, sure|
+      context "with audit_warrant #{audit_warrant ? "on" : "off"}" do
+        before { Enliterator.configuration.audit_warrant = audit_warrant }
+
+        it "a confident new value is #{sure}, an unsure one a draft" do
+          answer!("title", [ "ADD", "a", 0.95 ])
+          answer!("terms", [ "ADD", "a", 0.95 ])
+          expect([ live("title"), live("terms") ].flatten.map(&:status)).to eq([ sure, sure ])
+          answer!("title", [ "ADD", "b", 0.1 ])
+          answer!("terms", [ "UPDATE", %w[b], 0.1 ])
+          expect([ live("title"), live("terms") ].flatten.map(&:status)).to eq(%w[draft draft])
+        end
+
+        it "values of one answer take the lowest status among them" do
+          answer!("terms", [ "ADD", "a", 0.95 ], [ "ADD", "b", 0.1 ])
+          expect(live("terms").first).to have_attributes(value: %w[a b], status: "draft", confidence: 0.1)
+        end
+
+        it "a joined list takes the lower status of the two claims" do
+          { "draft" => "draft", "asserted" => "asserted", "verified" => sure }.each do |standing, expected|
+            widget.enliterator_claims.live.update_all(status: "superseded")
+            stand!("terms", %w[a], status: standing)
+            answer!("terms", [ "ADD", "b", 0.95 ])
+            expect(live("terms").first).to have_attributes(value: %w[a b], status: expected)
+          end
+        end
+      end
     end
 
     it "writes what the visit did into its record" do
@@ -314,10 +351,34 @@ RSpec.describe "One value or several (keys_hold)" do
       expect(root.reload.status).to eq("verified")
     end
 
-    it "holds on the path with an injected model too" do
+    it "tells a model the host passes in, and holds for its answer" do
       stand!("title", "a")
-      widget.tend!(facet: "closed", llm: OneOrSeveralReader.new([ entry("ADD", "title", "b") ]))
-      expect(values("title")).to eq([ "b" ])
+      stand!("terms", %w[a b])
+      reader = OneOrSeveralReader.new([ entry("ADD", "title", "b"), entry("ADD", "terms", "c") ])
+      widget.tend!(facet: "closed", llm: reader)
+      expect(reader.told).to eq(%w[terms])
+      expect([ values("title"), values("terms") ]).to eq([ [ "b" ], [ %w[a b c] ] ])
+    end
+
+    # Told only the general rules, it sends UPDATE with the one new term.
+    [ true, false ].each do |injected|
+      it "writes a key that holds several as before if the model can't be told (#{injected ? "passed in" : "a tier's"})" do
+        deaf = Class.new(OneOrSeveralReader) do
+          def tend(text:, facet:, state:, neighbors:) = super
+        end
+        stand!("title", "a")
+        stand!("terms", %w[a b])
+        reader = deaf.new([ entry("ADD", "title", "b"), entry("ADD", "terms", "c") ])
+        allow(Enliterator).to receive(:llm).and_return(reader)
+        logged = []
+        allow(Enliterator).to receive(:logger).and_return(double("logger").tap { |l|
+          %i[info warn error debug].each { |m| allow(l).to receive(m) { |text = nil| logged << text.to_s } }
+        })
+        widget.tend!(facet: "closed", **(injected ? { llm: reader } : {}))
+        expect(values("title")).to eq([ "b" ])
+        expect(values("terms")).to eq([ %w[a b], "c" ])
+        expect(logged.grep(/several_not_told/).size).to eq(1)
+      end
     end
 
     it "refuses contradictions and unknown defaults at start-up" do
@@ -379,6 +440,13 @@ RSpec.describe "One value or several (keys_hold)" do
       expect(@reader.told).to be_nil
       expect(values("title")).to eq(%w[a b c])
       expect(visit.reload.reconciliation).to eq("added" => %w[title title], "updated" => [], "deleted" => [], "noop" => [])
+    end
+
+    it "passes nothing new to a model the host hands in" do
+      reader = OneOrSeveralReader.new([ entry("ADD", "terms", "a") ])
+      expect(reader).to receive(:tend).with(hash_excluding(:holds_several)).and_call_original
+      widget.tend!(facet: "closed", llm: reader)
+      expect(values("terms")).to eq([ "a" ])
     end
   end
 

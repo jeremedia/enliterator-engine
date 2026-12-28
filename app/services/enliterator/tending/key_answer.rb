@@ -52,7 +52,7 @@ module Enliterator
       # joined: nobody can tell whether it is one term or the whole value.
       def several(valued, deleted:)
         bare, terms = valued.partition { |e| e[:value].is_a?(Hash) }
-        replacing   = deleted || (terms.presence || bare).any? { |e| e[:op] == "UPDATE" }
+        replacing   = deleted || valued.any? { |e| e[:op] == "UPDATE" }
         standing    = @standing && !blank?(@standing.value) ? @standing.value : nil
 
         if terms.empty?
@@ -63,17 +63,25 @@ module Enliterator
 
         @notes << :not_joined if bare.any?
         list = join(terms.map { |e| e[:value] })
-        return replace(list, terms) if replacing || standing.nil?
+        return write(list, terms) if standing.nil? || (replacing && standing.is_a?(Hash))
         return not_joined if standing.is_a?(Hash)
 
-        whole = join([ standing, list ])
-        whole.size == join([ standing ]).size ? keep : write(whole, terms, joined: true)
+        old, whole = join([ standing ]), join([ standing, list ])
+        return whole.size == old.size ? keep : write(whole, terms, joined: true) unless replacing
+
+        # A term that stands already keeps the spelling it has there.
+        spelled = old.index_by { |term| same(term) }
+        list    = list.map { |term| spelled.fetch(same(term), term) }
+        list.size == old.size && whole.size == old.size ? keep : write(list, terms)
       end
 
       def join(values)
         values.flat_map { |v| v.is_a?(Array) ? v : [ v ] }.reject { |term| blank?(term) }
-              .uniq { |term| term.is_a?(String) ? term.strip.downcase : term }
+              .uniq { |term| same(term) }
       end
+
+      # Two terms are the same if only letter case and outer spaces differ.
+      def same(term) = term.is_a?(String) ? term.strip.downcase : term
 
       # The same value again is a survival, not a change: the claim keeps its origin.
       def replace(value, from) = @standing && @standing.value == value ? keep : write(value, from)
