@@ -147,4 +147,16 @@ RSpec.describe "engine pages inside an audience scope", type: :request do
                                       headers: { "CONTENT_TYPE" => "application/json" } }
     expect(response).to have_http_status(:ok)
   end
+
+  it "a controller can declare its pages in more than one line" do
+    klass = Class.new(Enliterator::ApplicationController) do
+      honors_member_scope! :index
+      honors_member_scope! :show
+    end
+    expect(klass.member_scope_actions).to contain_exactly("index", "show")
+    child = Class.new(klass) { honors_member_scope! :edit }
+    expect(child.member_scope_actions).to contain_exactly("index", "show", "edit")
+    expect(klass.member_scope_actions).to contain_exactly("index", "show")
+    expect(Enliterator::ApplicationController.member_scope_actions).to be_empty
+  end
 end

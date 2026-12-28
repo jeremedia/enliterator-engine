@@ -88,8 +88,8 @@ module Enliterator
 
     def replay
       return head :not_found unless Enliterator.configuration.chat_retention
-      conv = Enliterator::Chat::Conversation.find_by(id: params[:id]) ||
-             Enliterator::Chat::Conversation.find_by(token: params[:id])
+      # By the token alone. As an id, "17f0-…" would be read as the number 17.
+      conv = Enliterator::Chat::Conversation.find_by(token: params[:id].to_s)
       return head :not_found unless conv
 
       response.headers["Content-Type"]      = "text/event-stream"

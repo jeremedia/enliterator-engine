@@ -13,7 +13,8 @@ module Enliterator
     class_attribute :member_scope_actions, instance_accessor: false, default: [].freeze
     before_action :refuse_unscoped_page!
 
-    def self.honors_member_scope!(*actions) = self.member_scope_actions = actions.map(&:to_s).freeze
+    # Adds to what the class has declared already.
+    def self.honors_member_scope!(*actions) = self.member_scope_actions = (member_scope_actions | actions.map(&:to_s)).freeze
 
     private
 

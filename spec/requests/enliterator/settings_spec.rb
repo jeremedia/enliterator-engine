@@ -62,4 +62,26 @@ RSpec.describe "Enliterator settings", type: :request do
       expect(response.body).to include("Last cycle").and include("sync").and include("900")
     end
   end
+
+  describe "the gateway's address" do
+    def shown(url)
+      Enliterator.configuration.gateway_base_url = url
+      get "/enliterator/settings"
+      Nokogiri::HTML(response.body).at_xpath("//td[text()='LLM gateway']/following-sibling::td").text.strip.split(/\s/).first
+    end
+
+    it "stands there as it is" do
+      expect(shown("https://llm.example.com/v1")).to eq("https://llm.example.com/v1")
+      expect(shown("http://localhost:4000")).to eq("http://localhost:4000")
+      expect(shown(nil)).not_to include("http")
+    end
+
+    it "never shows a name, password, query or fragment that somebody put into it" do
+      expect(shown("https://user:made-up@llm.example.com:8443/v1")).to eq("https://…@llm.example.com:8443/v1")
+      expect(shown("https://llm.example.com/v1?api_key=made-up")).to eq("https://llm.example.com/v1?…")
+      expect(shown("https://llm.example.com/v1#made-up")).to eq("https://llm.example.com/v1?…")
+      expect(shown("https://user:made up@llm example/v1")).to eq("(not")
+      expect(response.body).not_to include("made")
+    end
+  end
 end

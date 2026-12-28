@@ -333,7 +333,7 @@ deny-by-default for unnamed types, a withheld record indistinguishable from a mi
 `Mcp.dispatch` refuses any other tool inside a scope (`ScopeNotHonored`). The engine's pages follow
 the same rule: Status, record pages, the catalog, chat and `/mcp` answer inside a scope, every other
 page is a 404 there. On the Status overview the panels about the whole collection (heartbeat,
-condition, accuracy) are left out. No block, no change.
+condition, accuracy) are left out. The names of all contexts stay visible inside a scope. No block, no change.
 
 **The basis paper** (v0.84). Beside the v0.75 digest, a visit stamps `input_refs.source_layout`
 (`[{basis, start, chars}]`) — the composition of the text its reader was given — when it says more
@@ -444,7 +444,7 @@ end
 | `chat_register` | `nil` | the engine-owned institutional voice beneath every persona (`nil` => the default register) |
 | `chat_persona_editing` | `false` | mount `/desks` — curator-edit each desk's persona, versioned with rollback + reset-to-seed |
 | `chat_editor` | `nil` | callable `(request) => editor` attributing persona versions; auth-agnostic (rescued) |
-| `chat_retention` | `false` | retain conversations as replayable artifacts; mount `/conversations` to browse + label |
+| `chat_retention` | `false` | retain conversations as replayable artifacts; mount `/conversations` to browse + label. Whoever may open the engine's chat can replay one with its token (`/chat?replay=<token>`, `/chat/replay/<token>`). The token never expires, and Rails doesn't filter it: treat these addresses as private in your request log |
 | `chat_sources` | `false` | emit a structured `:sources` event after each record-bearing tool call (`{type, id, label}`, host-agnostic — never a URL) so a federated host can resolve catalog links / deliver files; the governed desk stays read-only (it only surfaces) |
 | `name_authority_keys` | `[]` | claim keys whose values are person names (e.g. `advisor`, `authored_by`) put under **name authority control** — variant spellings of one person resolve to a canonical form in Catalog counts + the Atlas. `[]` = off (byte-identical). Populate with `rake enliterator:reconcile_names` |
 
@@ -622,7 +622,7 @@ alias) and tags the call — it never names a provider.
 
 ```ruby
 Enliterator.configure do |c|
-  c.gateway_base_url = "https://llm.example.com/v1"   # default
+  c.gateway_base_url = "https://llm.example.com/v1"   # default; never put a key into the address
   c.gateway_api_key  = ENV["LITELLM_KEY"]          # project key, from ENV — never committed
   c.staffing = Enliterator::Staffing::Policy.new do
     assign :summary, tier: "cheap"                 # facet → tier (role → capability)

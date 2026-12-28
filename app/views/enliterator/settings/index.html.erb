@@ -65,7 +65,7 @@
 <div class="card">
   <table>
     <tr><th style="width:34%">setting</th><th>value</th></tr>
-    <tr><td>LLM gateway</td><td class="mono"><%= @config.gateway_base_url %>
+    <tr><td>LLM gateway</td><td class="mono"><%= @gateway_address %>
       <% if @gateway_ready %><span class="chip tier">key configured</span>
       <% else %><span class="warn">no key — falls back to the injected adapter</span><% end %></td></tr>
     <tr><td>Escalation ladder</td><td class="mono"><%= @policy.ladder.any? ? @policy.ladder.join(" → ") : "—" %></td></tr>
