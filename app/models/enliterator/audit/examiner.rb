@@ -58,11 +58,13 @@ module Enliterator
 
       # Examine one claim. Returns the Audit row, or a Symbol naming why not:
       # :blank_source (nothing to verify against — also a condition signal),
-      # :unavailable (Null adapter — the CALLER must make this visible).
+      # :unavailable (Null adapter — the CALLER must make this visible),
+      # :in_house_only (the record may not be shown to this examiner).
       def examine!(claim, heartbeat: nil)
         record = claim.tendable
         facet  = claim.visit&.facet
         return :blank_source if record.nil? || facet.nil?
+        return :in_house_only unless may_read?(record)
 
         full = record.enliterator_text(facet: facet).to_s
         return :blank_source if full.strip.empty?
@@ -99,6 +101,9 @@ module Enliterator
           source_truncated: truncated
         )
       end
+
+      # `verdict_for` is given text, not a record: whoever calls it asks this first.
+      def may_read?(record) = Enliterator::InHouse.permits?(record, resolve_llm)
 
       # v0.70 — the INSTRUMENT, separated from the filing cabinet.
       #

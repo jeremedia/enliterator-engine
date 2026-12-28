@@ -13,6 +13,11 @@ module Enliterator
 
     STATUSES = %w[pending approved mapped rejected].freeze
 
+    # Limited to records the audience scope shows; without a scope, all.
+    scope :visible, -> {
+      Enliterator::MemberScope.restrict(all, type_sql: "enliterator_suggestions.tendable_type",
+                                             id_sql: "enliterator_suggestions.tendable_id")
+    }
     scope :pending, -> { where(status: "pending") }
 
     # Proposed keys with ANY verdict (mapped/approved/rejected) VISIBLE from a
@@ -30,8 +35,13 @@ module Enliterator
     # Scoped to pending; optionally narrowed to one facet and/or one collection
     # context (v0.13: a context's queue shows the proposals that arose IN it —
     # pending rows don't inherit; only VERDICTS read up the path). Ranked by demand.
+    def self.samples(keys)
+      visible.where(proposed_key: keys).select("DISTINCT ON (proposed_key) proposed_key, rationale, example_value")
+             .order(:proposed_key, :id).to_h { |s| [ s.proposed_key, [ s.rationale, s.example_value ] ] }
+    end
+
     def self.gaps(facet: nil, context: :__all__)
-      rel = pending
+      rel = visible.pending
       rel = rel.where(facet: facet) if facet
       rel = rel.where(context_id: context&.id) unless context == :__all__
 

@@ -91,6 +91,15 @@ module Enliterator
         (@llm_by_tier ||= {})[@agent.tier] ||= Enliterator.llm(tier: @agent.tier)
       end
 
+      # Everyone who may read a tool's answer this turn: this desk and every desk
+      # it can hand over to, since the messages go along.
+      def readers
+        return [ @injected_llm ] if @injected_llm
+        desks = [ @agent ]
+        desks.each { |d| d.routes_to.each { |n| (a = Enliterator::Chat.registry[n.to_s]) && !desks.include?(a) && desks << a } }
+        desks.map(&:tier).uniq.map { |tier| Enliterator.llm(tier: tier) }
+      end
+
       # route_to schema is injected here, never from Mcp.listing. Only for agents
       # that actually route.
       def tool_defs_with_route
@@ -142,7 +151,7 @@ module Enliterator
           # Start event precedes dispatch so a UI spinner spins WHILE the tool runs.
           emit(:tool_call_start, name: call[:name])
           begin
-            result = Enliterator::Mcp.dispatch(call[:name], args)
+            result = Enliterator::InHouse.outside(*readers) { Enliterator::Mcp.dispatch(call[:name], args) }
             emit(:tool_call_result, name: call[:name], html: Enliterator::Chat::Widget.render(call[:name], result))
             messages << tool_result_message(call, result)
             # v0.44: surface the records this tool consulted, as {type, id, label},

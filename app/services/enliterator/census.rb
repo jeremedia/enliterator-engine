@@ -90,6 +90,11 @@ module Enliterator
           next
         end
 
+        if Enliterator::InHouse.only?(record) && !@examiner.may_read?(record)
+          errors << Enliterator::InHouse.refusal(record)
+          next
+        end
+
         full = source_error(record, errors) { record.enliterator_text(facet: @facet).to_s }
         next if full.nil?
         if full.strip.empty?

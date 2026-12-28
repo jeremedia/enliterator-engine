@@ -156,6 +156,14 @@ module Enliterator
         existing = part.enliterator_embeddings.find_by(kind: "part")
         return false if existing && existing.content_hash == part.content_digest
 
+        unless Enliterator::InHouse.permits?(part, @embedder)
+          Enliterator.logger&.warn(
+            "[enliterator] part embedding skipped for Part/#{part.id} — its record is in-house only " \
+            "and the embedder is not"
+          )
+          return false
+        end
+
         vector =
           begin
             @embedder.embed(part.enliterator_text)

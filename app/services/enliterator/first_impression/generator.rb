@@ -60,6 +60,9 @@ module Enliterator
         Array(result["questions"] || result[:questions]).map { |q| annotate(stringify(q), surrogate) }
       end
 
+      # The model this one asks.
+      def adapter = resolve_llm
+
       private
 
       def resolve_llm

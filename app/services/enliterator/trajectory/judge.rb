@@ -46,6 +46,8 @@ module Enliterator
         adapter = resolve_llm
         return nil if adapter.is_a?(Enliterator::Adapters::LLM::Null)
 
+        Enliterator::InHouse.check!(record, adapter)
+
         early_state = facet_state(record, early, facet, context)
         late_state  = facet_state(record, late, facet, context)
         return nil if early_state.empty? && late_state.empty?

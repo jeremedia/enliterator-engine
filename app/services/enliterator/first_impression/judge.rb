@@ -58,6 +58,9 @@ module Enliterator
         { "fe_rich" => (result["fe_rich"] || result[:fe_rich]).to_f, "verdicts" => verdicts }
       end
 
+      # The model this one asks.
+      def adapter = resolve_llm
+
       private
 
       def resolve_llm

@@ -80,6 +80,7 @@ module Enliterator
       # adapter's model_id, applied: true) — no v0.1 assertion depends on them.
       def call_back_compat
         adapter = @injected_llm
+        Enliterator::InHouse.check!(tendable, adapter)
         started = Time.current
         visit = tendable.enliterator_visits.create!(
           facet:         facet,
@@ -97,7 +98,7 @@ module Enliterator
         begin
           state     = tendable.literacy_state(facet: facet, context: context)
           @state_claim_ids = tendable.literacy_claim_ids(context: context)   # v0.76
-          neighbors = nearest_neighbors(tendable, limit: 5)
+          neighbors = neighbors_for(adapter)
 
           text = tendable.enliterator_text(facet: facet)   # v0.75: hoisted for the digest stamp
           response = adapter.tend(
@@ -173,7 +174,7 @@ module Enliterator
         # suggestions, so there is nothing to affirm); `established: contract` reuses
         # the contract already resolved above. nil ⇒ byte-identical, kwarg omitted.
         candidates = if Enliterator.configuration.read_time_warrant && contract
-                       Enliterator::Vocabulary.candidates_for(facet, context: context, established: contract)
+                       candidates_for(policy, allowed, contract)
                      end
 
         # v0.74: SKOS scope notes (value exclusions + key preconditions) —
@@ -421,7 +422,24 @@ module Enliterator
 
       private
 
+      # The neighbours this adapter may read: an in-house only record is not
+      # shown to a model outside.
+      def neighbors_for(adapter)
+        nearest_neighbors(tendable, limit: 5).select { |n| Enliterator::InHouse.permits?(n, adapter) }
+      end
+
       # ---- staffing helpers ------------------------------------------------
+
+      # The candidate vocabulary is resolved once for the whole climb, so one
+      # tier outside is enough to leave out what in-house only records proposed.
+      def candidates_for(policy, allowed, contract)
+        read = -> { Enliterator::Vocabulary.candidates_for(facet, context: context, established: contract) }
+        return read.call if (allowed - policy.on_prem_tiers).empty?
+        Enliterator::InHouse.outside(&read)
+      rescue Enliterator::InHouse::Refused => e
+        Enliterator.logger&.warn("[enliterator] no candidate vocabulary shown (in-house only records, no scope of them): #{Enliterator.log_message(e)}")
+        nil
+      end
 
       # Run one tending at a tier, recording the Visit (tier, tokens, raw,
       # escalation linkage). Does NOT reconcile — the loop decides which visit
@@ -463,7 +481,7 @@ module Enliterator
           # prompt presents them explicitly (Base#build_user pulls this key out).
           state = state.merge("proposed_by_lower_tier" => proposed_by_lower) if proposed_by_lower
 
-          neighbors = nearest_neighbors(tendable, limit: 5)
+          neighbors = neighbors_for(adapter)
           tags      = spend_tags(tier: tier, step: step)
           # v0.75: hoisted so the finalize can stamp the warrant paper — the
           # digest of the FULL text THIS visit's reader was given. Deliberately

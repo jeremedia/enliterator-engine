@@ -42,6 +42,11 @@ module Enliterator
           next if Enliterator::Audit.where(claim_id: claim.id, source: "examiner")
                                     .where("created_at > ?", audit.created_at).exists?
 
+          if Enliterator::InHouse.only?(claim.tendable) && !examiner.may_read?(claim.tendable)
+            stats[:skipped_in_house_only] = stats[:skipped_in_house_only].to_i + 1
+            next
+          end
+
           full = claim.tendable.enliterator_text(facet: claim.visit.facet).to_s
           if audit.source_digest.blank? || Digest::MD5.hexdigest(full) != audit.source_digest
             stats[:skipped_changed_source] += 1

@@ -63,7 +63,7 @@ module Enliterator
       end
 
       result = adapter.decide(
-        messages:  messages_for(considered),
+        messages:  messages_for(considered.map { |pile| shareable(pile, adapter) }),
         schema:    SCHEMA,
         tool_name: TOOL_NAME,
         tags:      [ "enliterator", "conservator" ]
@@ -91,6 +91,16 @@ module Enliterator
         }
       end
       piles
+    end
+
+    # The pile as this adapter may see it: no title of an in-house only record,
+    # and no probe note, which describes the pile's first sample.
+    def shareable(pile, adapter)
+      return pile.merge(titles: pile[:row].sample) if Enliterator::InHouse.allows?(adapter) || !Enliterator::InHouse.in_use?
+
+      open = pile[:row].sample.map { |type, id, _| (r = type.safe_constantize&.find_by(id: id)) && !Enliterator::InHouse.only?(r) }
+      failing = open.first ? pile[:failing] : pile[:failing].transform_values { |f| f.except("note") }
+      pile.merge(titles: pile[:row].sample.zip(open).filter_map { |s, ok| s if ok }, failing: failing)
     end
 
     def remediation_of(pile)
@@ -187,7 +197,7 @@ module Enliterator
 
     def user_prompt(considered)
       lines = considered.each_with_index.map do |pile, i|
-        titles = pile[:row].sample.filter_map { |(_t, _id, title)| title }.first(SAMPLE_TITLES)
+        titles = pile[:titles].filter_map { |(_t, _id, title)| title }.first(SAMPLE_TITLES)
         kind = pile[:kind] == :residue ? "TENDING-QUALITY (read but never understood)" : "SOURCE-CONDITION"
         <<~PILE.strip
           [s#{i + 1}] #{kind} — #{pile[:count]} record(s) — failure: #{pile[:signature]}

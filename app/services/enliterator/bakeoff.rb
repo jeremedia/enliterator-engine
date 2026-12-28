@@ -89,11 +89,20 @@ module Enliterator
       @required = Array(required.nil? ? default_required : required).map(&:to_s)
     end
 
+    # Every arm reads the same records, or the comparison means nothing: a record
+    # one arm (or the examiner) may not read is left out of all of them, and each
+    # arm's errors name it.
     def run
+      barred, @records = @records.partition { |r| Enliterator::InHouse.only?(r) && !readable_by_all?(r) }
+      @barred = barred.map { |r| Enliterator::InHouse.refusal(r) }
       @tiers.map { |tier| measure(tier) }
     end
 
     private
+
+    def readable_by_all?(record)
+      @tiers.all? { |t| Enliterator::InHouse.permits?(record, Enliterator.llm(tier: t)) } && @examiner.may_read?(record)
+    end
 
     def measure(tier)
       started  = Time.current
@@ -102,7 +111,7 @@ module Enliterator
       abst     = Hash.new(0)
       claims   = 0
       tokens   = 0
-      errors   = []
+      errors   = @barred.dup
       model    = nil
       req_met  = 0
       req_seen = 0
