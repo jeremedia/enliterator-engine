@@ -24,6 +24,14 @@ module Enliterator
         # The token in a ticket, or nil if this app didn't sign it.
         def token_in(ticket) = tickets.verified(ticket.to_s)
 
+        # The conversation with this token, made if there is none yet. If another
+        # question makes it at the same moment, that one is used: Rails would hand
+        # back an unsaved copy, because the token's uniqueness is a validation too.
+        def with_token(token, **attributes)
+          conversation = find_or_create_by(token: token) { |c| c.assign_attributes(attributes) }
+          conversation.persisted? ? conversation : uncached { find_by!(token: token) }
+        end
+
         private
 
         def tickets = Rails.application.message_verifier("enliterator/chat/conversation")

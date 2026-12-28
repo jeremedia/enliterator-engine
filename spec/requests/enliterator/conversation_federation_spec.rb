@@ -250,6 +250,20 @@ RSpec.describe "Conversation federation", type: :request do
         expect(response.headers["Cache-Control"]).to eq("no-store")
       end
 
+      it "keeps the question when another one has just begun the conversation" do
+        ticket = ticket_of_a_page
+        kept   = Enliterator::Chat::Conversation
+        begun  = nil
+        # Its row appears after this request looked for one and before it makes its own.
+        allow_any_instance_of(ActiveRecord::Relation).to receive(:create_or_find_by).and_wrap_original do |m, *args, &block|
+          begun ||= kept.insert_all([ { token: kept.token_in(ticket), source: "live" } ])
+          m.call(*args, &block)
+        end
+        ask!("this one", ticket)
+        expect(begun).to be_present
+        expect(conversations).to eq([ [ "this one" ] ])
+      end
+
       it "keeps with the conversation which collection it was asked in" do
         Enliterator::Context.create!(key: "maps", name: "Maps")
         get "/enliterator/chat", params: { context: "maps" }

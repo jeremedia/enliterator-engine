@@ -54,10 +54,7 @@ module Enliterator
         if captured
           # Without a ticket of ours the question gets a conversation of its own.
           token = Enliterator::Chat::Conversation.token_in(params[:conversation_token]) || SecureRandom.uuid
-          conv = Enliterator::Chat::Conversation.find_or_create_by(token: token) do |c|
-            c.context = current_context&.key
-            c.source  = "live"
-          end
+          conv = Enliterator::Chat::Conversation.with_token(token, context: current_context&.key, source: "live")
           Enliterator::Chat::Recorder.record(
             conversation: conv, question: params[:question].to_s, events: captured,
             initial_desk: agent.name,

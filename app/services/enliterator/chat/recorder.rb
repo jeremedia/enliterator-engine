@@ -12,17 +12,20 @@ module Enliterator
         ev     = Array(events)
         answer = prose_of(ev)
         desk   = last_handoff(ev) || initial_desk
-        Enliterator::Chat::Turn.create!(
-          conversation: conversation,
-          ordinal:      (conversation.turns.maximum(:ordinal) || 0) + 1,
-          question:     question.to_s,
-          events:       ev,
-          answer:       answer,
-          desk_name:    desk,
-          persona_id:   (desk && Enliterator::Chat::Persona.history(desk).first&.id),
-          elapsed_ms:   elapsed_ms,
-          budget_hit:   answer.to_s.match?(/step budget|time budget/)
-        )
+        # Two questions can end at the same moment: they take turns for the next number.
+        conversation.with_lock do
+          Enliterator::Chat::Turn.create!(
+            conversation: conversation,
+            ordinal:      (conversation.turns.maximum(:ordinal) || 0) + 1,
+            question:     question.to_s,
+            events:       ev,
+            answer:       answer,
+            desk_name:    desk,
+            persona_id:   (desk && Enliterator::Chat::Persona.history(desk).first&.id),
+            elapsed_ms:   elapsed_ms,
+            budget_hit:   answer.to_s.match?(/step budget|time budget/)
+          )
+        end
       rescue StandardError => e
         Enliterator.logger&.warn("[enliterator] chat recorder failed: #{e.class}: #{Enliterator.log_message(e)}")
         nil
