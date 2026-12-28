@@ -935,8 +935,10 @@ claim survives all subsequent tending untouched.
 
 **A person's ruling wins over the host.** Where a person corrected the claim, or ruled
 that there is no value, `assert_claim!` writes nothing, logs `assert_claim! refused` and
-returns the person's claim; compare its value if you have to know. `retract_claim!`
-doesn't take it back either. If your import has the better fact, a person has to say so,
+returns the person's claim, on which `assertion_refused?` is true. **Check that in an
+import, and report the number:** the call doesn't raise, so that one corrected record
+doesn't stop the rest. `retract_claim!` doesn't take a ruling back either; it logs that
+and returns nil. If your import has the better fact, a person has to say so,
 on the review page or with `attributed_to: "human:<name>"`.
 
 **Back-compat.** Every contract behavior is gated on a contract being present.

@@ -136,6 +136,17 @@ RSpec.describe Enliterator::Tendable, "#assert_claim!" do
       expect(logged.join).not_to include("Lovelace")
     end
 
+    it "tells the caller whether its fact was refused" do
+      corrected
+      expect(widget.assert_claim!(key: "author", value: "A. Lovelace").assertion_refused?).to be(true)
+      # Not a property of the claim: the next answer speaks for itself.
+      expect(widget.assert_claim!(key: "author", value: "Ada Lovelace").assertion_refused?).to be(false)
+      expect(live.first.assertion_refused?).to be(false)
+      taken = widget.assert_claim!(key: "title", value: "T")
+      again = widget.assert_claim!(key: "title", value: "T")
+      expect([ taken, again ].map(&:assertion_refused?)).to eq([ false, false ])
+    end
+
     it "keeps a ruling that there is no value" do
       ruling = adjudicated
       expect(widget.assert_claim!(key: "author", value: "A. Lovelace")).to eq(ruling)

@@ -101,6 +101,11 @@ module Enliterator
       locked && attributed_to.to_s.start_with?("human")
     end
 
+    # Set only on the claim that assert_claim! gives back: true if it wrote nothing,
+    # because a person's ruling with another value stands. Not stored.
+    attr_writer :assertion_refused
+    def assertion_refused? = !!@assertion_refused
+
     # The effective audit verdict for THIS claim as `[source, verdict]`, or nil when
     # unaudited — the canonical human-outranks-examiner precedence
     # (Audit.effective_verdict_pairs), the single source of truth shared with the Atlas.

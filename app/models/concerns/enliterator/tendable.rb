@@ -142,7 +142,7 @@ module Enliterator
     #
     # A PERSON'S RULING WINS over the host (Claim#human_authored?: a correction, or the
     # ruling that there is no value). It stays, the log says so, and it is what comes
-    # back: a caller that has to know compares the value. Only a person's word
+    # back, with `assertion_refused?` true, so that an import can count these. Only a person's word
     # (attributed_to: "human…") replaces it.
     # v0.13: context-scoped — `context: nil` asserts at root (NULL, the root
     # rule), exactly where all pre-v0.13 locked claims already live.
@@ -159,7 +159,8 @@ module Enliterator
         standing = standing_claims(key, context)
         ruling   = standing.find(&:human_authored?)
         if ruling && !attributed_to.to_s.start_with?("human")
-          refused_by_ruling("assert_claim!", ruling) unless ruling.value == attrs[:value]
+          ruling.assertion_refused = ruling.value != attrs[:value]
+          refused_by_ruling("assert_claim!", ruling) if ruling.assertion_refused?
           next ruling
         end
 
