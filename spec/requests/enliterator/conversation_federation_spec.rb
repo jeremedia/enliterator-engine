@@ -245,6 +245,18 @@ RSpec.describe "Conversation federation", type: :request do
         expect(conv.turns.first).to have_attributes(answer: "the answer", desk_name: "Frontdesk")
       end
 
+      it "lets nobody keep the page with its ticket, neither the browser nor a cache" do
+        ticket_of_a_page
+        expect(response.headers["Cache-Control"]).to eq("no-store")
+      end
+
+      it "keeps with the conversation which collection it was asked in" do
+        Enliterator::Context.create!(key: "maps", name: "Maps")
+        get "/enliterator/chat", params: { context: "maps" }
+        ask!("where?", ticket_of_a_page)
+        expect(Enliterator::Chat::Conversation.sole).to have_attributes(context: "maps", source: "live")
+      end
+
       it "gives every page a conversation of its own" do
         one, two = ticket_of_a_page, ticket_of_a_page
         ask!("on the first page", one)
@@ -284,6 +296,7 @@ RSpec.describe "Conversation federation", type: :request do
 
     it "with retention OFF: the page is given no ticket" do
       expect(ticket_of_a_page).to be_nil
+      expect(response.headers["Cache-Control"]).not_to include("no-store")
     end
 
     it "with retention OFF: no Turn rows created and SSE body is byte-identical" do
