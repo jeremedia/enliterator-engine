@@ -32,7 +32,7 @@ module Enliterator
               id: visit.id, facet: visit.facet, tier: visit.tier, model: visit.model,
               reason: visit.reason, at: visit.created_at,
               escalation_step: visit.escalation_step,
-              inputs: visit.input_refs
+              inputs: visible_inputs(visit.input_refs)
             }.compact,
             derived_from: claim.derived_from.presence,
             supersedes: Enliterator::Claim.where(superseded_by_id: claim.id).pluck(:id),
@@ -43,6 +43,20 @@ module Enliterator
         end
 
         private
+
+        # Under an audience scope, a neighbour the reader may not see is left
+        # out of what the visit was given, and so is one whose embedding row is
+        # gone (nothing says whose it was). No scope ⇒ the inputs as stored.
+        def visible_inputs(refs)
+          return refs unless Enliterator::MemberScope.active? && refs.is_a?(Hash) && refs["neighbor_ids"].present?
+
+          ids  = Array(refs["neighbor_ids"])
+          seen = Enliterator::MemberScope.restrict(
+            Enliterator::Embedding.where(id: ids),
+            type_sql: "enliterator_embeddings.embeddable_type", id_sql: "enliterator_embeddings.embeddable_id"
+          ).pluck(:id).to_set
+          refs.merge("neighbor_ids" => ids.select { |id| seen.include?(id) })
+        end
 
         def claim_audits(claim)
           Enliterator::Audit.where(claim_id: claim.id).order(:created_at).map do |a|

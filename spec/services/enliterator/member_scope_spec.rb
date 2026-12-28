@@ -172,4 +172,142 @@ RSpec.describe "v0.83 audience scope" do
     expect { with_scope { raise "boom" } }.to raise_error("boom")
     expect(Enliterator::MemberScope.active?).to be(false)
   end
+
+  describe "a nested scope with an invalid argument" do
+    { "an empty list" => [], "something that is no relation" => "Widget", "nil" => nil }.each do |what, bad|
+      it "#{what}: the outer scope still holds after the error is rescued" do
+        with_scope do
+          before = Enliterator::MemberScope.digest
+          expect { Enliterator.with_member_scope(bad) { raise "never runs" } }.to raise_error(ArgumentError)
+          expect(Enliterator::MemberScope.digest).to eq(before)
+          expect(Enliterator::MemberScope.include?(withheld)).to be(false)
+          expect(heading_count(call_tool("browse_subjects"), "election security")).to eq(2)
+        end
+        expect(Enliterator::MemberScope.active?).to be(false)
+      end
+    end
+
+    it "a valid nested scope replaces the outer one and hands it back" do
+      with_scope do
+        Enliterator.with_member_scope(Widget.where(id: withheld.id)) do
+          expect(Enliterator::MemberScope.include?(open_a)).to be(false)
+        end
+        expect(Enliterator::MemberScope.include?(open_a)).to be(true)
+        expect(Enliterator::MemberScope.include?(withheld)).to be(false)
+      end
+    end
+  end
+
+  describe "the self-portrait (Synopsis)" do
+    before do
+      Enliterator.configure do |c|
+        c.staffing = Enliterator::Staffing::Policy.new do
+          facet :summary, tier: "cheap", terms: { summary: "An abstract.", related_works: "Linked records." }
+          ladder [ "cheap" ]
+        end
+      end
+      [ open_a, open_b, withheld ].each do |w|
+        visit = w.enliterator_visits.first
+        visit.update!(tokens: { input: 10, output: 1, total: 11 })
+        w.enliterator_claims.create!(key: "summary", value: "text of #{w.title}", status: "draft", visit: visit)
+        w.enliterator_claims.create!(key: "related_works", value: "link of #{w.title}", status: "draft", visit: visit)
+        Enliterator::Suggestion.create!(tendable: w, visit: visit, facet: "summary", status: "pending",
+                                        proposed_key: "key_of_#{w.id}", rationale: "why #{w.title}",
+                                        example_value: "example of #{w.title}")
+      end
+    end
+
+    def portrait = Enliterator::Synopsis.build(sample_cap: 10)
+    def summary_facet(p) = p[:facets].find { |f| f[:facet] == "summary" }
+
+    it "holds nothing drawn from a withheld record: values, counts, gaps, health" do
+      scoped = with_scope { portrait }
+      term   = summary_facet(scoped)[:vocabulary].find { |v| v[:key] == "summary" }
+      expect(term).to include(live_claims: 2, filled: 2, density: 1.0)
+      expect(term[:samples]).to contain_exactly("text of Open A", "text of Open B")
+      expect(scoped[:connections].first).to include(live_claims: 2)
+      expect(scoped[:gaps].map { |g| g[:proposed_key] }).to contain_exactly("key_of_#{open_a.id}", "key_of_#{open_b.id}")
+      expect(scoped[:health]["summary"]).to include(total: 2)
+      expect(scoped[:health]["summary"][:spend][:tokens]["total"]).to eq(22)
+      expect(scoped.to_json).not_to include("Withheld C")
+      expect(Enliterator::Synopsis.to_prompt(scoped)).not_to include("Withheld C")
+    end
+
+    it "no scope: every record is in it" do
+      full = portrait
+      expect(summary_facet(full)[:vocabulary].first).to include(live_claims: 3)
+      expect(full[:gaps].size).to eq(3)
+      expect(full[:health]["summary"]).to include(total: 3)
+      expect(full.to_json).to include("Withheld C")
+    end
+
+    it "a scope over a context's portrait holds there too" do
+      ctx = Enliterator::Context.create!(key: "shelf", name: "Shelf")
+      [ open_a, withheld ].each do |w|
+        w.enliterator_claims.where(key: "summary").update_all(context_id: ctx.id)
+        Enliterator::Suggestion.where(tendable_id: w.id.to_s).update_all(context_id: ctx.id)
+      end
+      scoped = with_scope { Enliterator::Synopsis.build(context: ctx, sample_cap: 10) }
+      expect(scoped[:gaps].map { |g| g[:proposed_key] }).to eq([ "key_of_#{open_a.id}" ])
+      expect(scoped.to_json).not_to include("Withheld C")
+    end
+
+    context "with a real cache" do
+      around do |ex|
+        old = Rails.cache
+        Rails.cache = ActiveSupport::Cache::MemoryStore.new
+        ex.run
+      ensure
+        Rails.cache = old
+      end
+
+      it "a scoped reader never gets the portrait cached for everyone" do
+        expect(summary_facet(portrait)[:tended_count]).to eq(3)
+        expect(summary_facet(with_scope { portrait })[:tended_count]).to eq(2)
+      end
+
+      it "nobody else gets the portrait cached for a scoped reader" do
+        expect(summary_facet(with_scope { portrait })[:tended_count]).to eq(2)
+        expect(summary_facet(portrait)[:tended_count]).to eq(3)
+        other = Enliterator.with_member_scope(Widget.where(id: open_a.id)) { portrait }
+        expect(summary_facet(other)[:tended_count]).to eq(1)
+      end
+
+      it "no scope: the cache key is the one it always was" do
+        keys = []
+        allow(Rails.cache).to receive(:fetch).and_wrap_original { |m, key, *a, **k, &b| keys << key; m.call(key, *a, **k, &b) }
+        Enliterator::Synopsis.build
+        expect(keys).to include("enliterator/synopsis/root///3/80/hb0")
+      end
+    end
+  end
+
+  describe "provenance: what the visit was given" do
+    let(:claim) { open_a.enliterator_claims.first }
+    let(:rows)  { [ open_b, withheld ].map { |w| w.enliterator_embeddings.first.id } }
+
+    before do
+      claim.visit.update!(input_refs: { prior_visit_ids: [ 7 ], neighbor_ids: rows + [ 999_999 ], claim_keys: [ "keywords" ],
+                                        state_claim_ids: [ claim.id ] })
+    end
+
+    def inputs = call_tool("provenance", claim_id: claim.id).dig(:visit, :inputs)
+
+    it "leaves out neighbours the reader may not see, and ids it can't place" do
+      expect(with_scope { inputs }).to eq("prior_visit_ids" => [ 7 ], "neighbor_ids" => [ rows.first ],
+                                          "claim_keys" => [ "keywords" ], "state_claim_ids" => [ claim.id ])
+    end
+
+    it "no scope: the inputs exactly as stored" do
+      expect(inputs).to eq(claim.visit.reload.input_refs)
+      expect(inputs["neighbor_ids"]).to eq(rows + [ 999_999 ])
+    end
+
+    it "a visit with no neighbours, or no inputs at all, reads as before inside a scope" do
+      claim.visit.update!(input_refs: { claim_keys: [] })
+      expect(with_scope { inputs }).to eq("claim_keys" => [])
+      claim.visit.update!(input_refs: {})
+      expect(with_scope { inputs }).to eq(call_tool("provenance", claim_id: claim.id).dig(:visit, :inputs))
+    end
+  end
 end

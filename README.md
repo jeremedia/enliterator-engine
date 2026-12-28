@@ -327,7 +327,8 @@ for model-written text. Hosts declare composition with an optional
 
 **Audience scope** (v0.83). `Enliterator.with_member_scope(Model.visible_relation) { … }` makes
 only those records exist inside the block — applied before counting and ranking (catalog headings,
-subject click-through, the embedding pool, connections, collection_overview counts),
+subject click-through, the embedding pool, connections, collection_overview counts, the
+self-portrait behind Status and chat),
 deny-by-default for unnamed types, a withheld record indistinguishable from a missing one. MCP tools declare `honors_member_scope!`;
 `Mcp.dispatch` refuses any other tool inside a scope (`ScopeNotHonored`). No block, no change.
 

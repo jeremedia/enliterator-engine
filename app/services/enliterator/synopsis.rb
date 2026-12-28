@@ -34,11 +34,16 @@ module Enliterator
     # republishes the portrait; the short TTL covers manual tends between
     # cycles. `generated_at` inside the cached value is the honest prepared-at
     # stamp. Status AND the chat grounding both read through this.
+    #
+    # Under an audience scope the portrait is that audience's: every number and
+    # sample is drawn from the visible records, and the key carries the scope's
+    # digest. No scope ⇒ the same key and the same queries as before.
     ROLLUP_TTL = 5.minutes
 
     def build(host: nil, since: nil, context: nil, sample_cap: 3, value_chars: 80)
       key = [ "enliterator/synopsis", context&.key || "root", host.respond_to?(:name) ? host.name : host,
-              since, sample_cap, value_chars, "hb#{Enliterator::Heartbeat.maximum(:id) || 0}" ].join("/")
+              since, sample_cap, value_chars, "hb#{Enliterator::Heartbeat.maximum(:id) || 0}",
+              *Enliterator::MemberScope.digest ].join("/")
       Rails.cache.fetch(key, expires_in: ROLLUP_TTL) do
         assemble(host: host, since: since, context: context, sample_cap: sample_cap, value_chars: value_chars)
       end
@@ -46,8 +51,7 @@ module Enliterator
 
     # v0.83: the facet outline for an audience scope — tier, terms, and how
     # many VISIBLE records each facet has tended. Uncached (the scope is per
-    # reader) and sample-free: the portrait's sample values are drawn from
-    # every record and would quote withheld ones.
+    # reader) and sample-free.
     def facet_outline(context: nil)
       policy = Enliterator.staffing
       facet_names(policy, context).map do |facet|
@@ -72,9 +76,11 @@ module Enliterator
         charter:      Enliterator::Charter.headline,
         facets: names.map { |s| facet_portrait(policy, s, context: context, sample_cap: sample_cap, value_chars: value_chars) },
         connections: connection_portrait(policy, names, context: context, sample_cap: sample_cap, value_chars: value_chars),
-        health: Enliterator::Report.summary(host: host, since: since),
+        health: visible(Enliterator::Visit) { Enliterator::Report.summary(host: host, since: since) },
         # Root = the unfiltered union (rule 1); a context = its own proposals.
-        gaps:   (context ? Enliterator::Suggestion.gaps(context: context) : Enliterator::Suggestion.gaps).first(5),
+        gaps:   visible(Enliterator::Suggestion) {
+          context ? Enliterator::Suggestion.gaps(context: context) : Enliterator::Suggestion.gaps
+        }.first(5),
         models: Enliterator.mask_synthesized(Enliterator.tendable_models.map(&:name))
       }
     end
@@ -116,6 +122,19 @@ module Enliterator
 
     # ---- internals -------------------------------------------------------
 
+    # Run the block with +model+'s queries limited to rows about records the
+    # audience scope shows. No scope ⇒ the block, untouched.
+    def visible(model, &block)
+      return yield unless Enliterator::MemberScope.active?
+      visible_rows(model.all).scoping(&block)
+    end
+
+    # +relation+ (rows with a polymorphic `tendable`) limited to visible records.
+    def visible_rows(relation)
+      table = relation.klass.table_name
+      Enliterator::MemberScope.restrict(relation, type_sql: "#{table}.tendable_type", id_sql: "#{table}.tendable_id")
+    end
+
     # The facets in view: a context's EFFECTIVE set (inherited + own, from the
     # policy path merge); at root, the root declarations (v0.12 behavior).
     def facet_names(policy, context = nil)
@@ -148,9 +167,7 @@ module Enliterator
       scope = Enliterator::Visit.where(facet: facet, status: "succeeded", applied: true)
       scope = scope.where(context_id: context.read_scope_ids) if context
       # v0.83: under an audience scope, only records this reader may see count.
-      scope = Enliterator::MemberScope.restrict(scope, type_sql: "enliterator_visits.tendable_type",
-                                                      id_sql: "enliterator_visits.tendable_id")
-      scope.distinct.pluck(:tendable_type, :tendable_id).size
+      visible_rows(scope).distinct.pluck(:tendable_type, :tendable_id).size
     end
 
     # v0.75: `tended:` (the facet's tended_count) unlocks the DENSITY pair —
@@ -162,7 +179,7 @@ module Enliterator
     # the calibrated read. nil `tended:` ⇒ keys absent ⇒ existing callers
     # byte-identical (connection_portrait passes none).
     def key_summary(key, context: nil, description: nil, sample_cap:, value_chars:, tended: nil)
-      live = Enliterator::Claim.live.where(key: key)
+      live = visible_rows(Enliterator::Claim.live.where(key: key))
       live = live.where(context_id: context.read_scope_ids) if context
       summary = {
         key:         key,

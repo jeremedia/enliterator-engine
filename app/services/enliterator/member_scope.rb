@@ -24,17 +24,20 @@ module Enliterator
   #
   # Honored by: Embedding.in_context (catalog grid/search, connection
   # neighbors, chat retrieval), the Catalog's claim spine (headings, subject
-  # click-through, stats, recently-tended), and every record lookup the MCP
-  # tools make. Cache keys carry the scope's digest, so two audiences never
-  # share a cached count. MCP tools that do not honor it REFUSE to run inside
-  # a scope (Mcp.dispatch fails closed) — a tool added later cannot silently
-  # read around it.
+  # click-through, stats, recently-tended), the self-portrait (Synopsis: counts,
+  # sample values, gaps, health), and every record lookup the MCP tools make.
+  # Cache keys carry the scope's digest, so two audiences never share a cached
+  # count. MCP tools that do not honor it REFUSE to run inside a scope
+  # (Mcp.dispatch fails closed) — a tool added later cannot silently read
+  # around it.
   module MemberScope
     KEY = :enliterator_member_scope
 
     class << self
       # Run the block with +relations+ (one ActiveRecord::Relation or an array)
       # as the visible record set. Nests by replacement; restored on exit.
+      # The arguments are checked OUTSIDE the begin/ensure: an invalid nested
+      # call raises without touching the scope around it.
       def with(relations)
         # NOT Array(relations): Array() on a Relation loads its records.
         rels = relations.is_a?(Array) ? relations : [ relations ]
@@ -44,10 +47,12 @@ module Enliterator
             unless r.respond_to?(:klass) && r.respond_to?(:to_sql)
         end
         prior = ActiveSupport::IsolatedExecutionState[KEY]
-        ActiveSupport::IsolatedExecutionState[KEY] = rels
-        yield
-      ensure
-        ActiveSupport::IsolatedExecutionState[KEY] = prior
+        begin
+          ActiveSupport::IsolatedExecutionState[KEY] = rels
+          yield
+        ensure
+          ActiveSupport::IsolatedExecutionState[KEY] = prior
+        end
       end
 
       def current = ActiveSupport::IsolatedExecutionState[KEY]
