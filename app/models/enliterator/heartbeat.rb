@@ -486,7 +486,8 @@ module Enliterator
       end
       if bedrock_deferred.positive?
         run_warnings << "bedrock unavailable — #{bedrock_deferred} item(s) deferred to the next beat " \
-                        "(transient: SSO expiry or gateway timeout); re-run `aws sso login` if the token lapsed"
+                        "(transient: SSO expiry, gateway timeout or no connection); re-run `aws sso login` if the token lapsed, " \
+                        "check gateway_base_url if it stays so"
         log(run_warnings.last)
       end
     end

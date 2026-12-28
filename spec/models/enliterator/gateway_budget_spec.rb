@@ -31,6 +31,77 @@ RSpec.describe Enliterator::GatewayBudget do
     end
   end
 
+  # The host has no shared cache: the circuit reads the visits.
+  describe "without a real cache" do
+    include ActiveSupport::Testing::TimeHelpers
+
+    let(:sent) { [] }
+    let(:client) do
+      calls = sent
+      Class.new { define_method(:create) { |**| calls << 1; raise "litellm.BudgetExceededError: Budget has been exceeded!" if calls.size == 1; :answered } }.new
+    end
+
+    def refused_visit!(at:) = visit!("deferred", error: budget, at: at)
+
+    # As the visitor stores it when the engine itself refuses.
+    def locally_refused_visit!(at: Time.current)
+      described_class.guard(client).create
+    rescue described_class::Blocked => e
+      visit!("deferred", error: e.message, at: at)
+    end
+
+    before { expect(described_class.cache).to be_nil }
+
+    it "a try during the stop doesn't make it longer" do
+      refused_visit!(at: (described_class::PROBE_INTERVAL - 1.minute).ago)
+      locally_refused_visit!
+      expect(sent).to be_empty
+      expect(described_class.blocked?).to be true
+      travel(2.minutes) { expect(described_class.blocked?).to be false }
+    end
+
+    it "clear! lets the next call out, keeps the visits, and a new refusal stops again" do
+      old = refused_visit!(at: 1.hour.ago)
+      expect(described_class.clear!).to be true
+      expect(described_class.blocked?).to be false
+      expect { described_class.guard(client).create }.to raise_error(/Budget has been exceeded/)
+      expect(sent.size).to eq(1)
+      expect(old.reload).to have_attributes(status: "deferred")
+      expect(old.error).to include(budget)
+      refused_visit!(at: Time.current)
+      expect(described_class.blocked?).to be true
+    end
+
+    it "a forced beat is the probe here too" do
+      refused_visit!(at: 1.hour.ago)
+      expect { Enliterator::Heartbeat.open!(budget: 1) }.to raise_error(Enliterator::Heartbeat::Blocked)
+      Enliterator::Heartbeat.open!(budget: 1, force: true)
+      expect(described_class.blocked?).to be false
+    end
+  end
+
+  describe "the clear task" do
+    before { Rails.application.load_tasks if Rake::Task.tasks.none? { |t| t.name == "enliterator:gateway_budget:clear" } }
+
+    def run_task
+      task = Rake::Task["enliterator:gateway_budget:clear"].tap(&:reenable)
+      expect { task.invoke }.to output(yield).to_stdout
+    end
+
+    it "says so when it was closed, wasn't open, or is still open" do
+      visit!("deferred", error: budget)
+      run_task { /CLEARED/ }
+      run_task { /was not open/ }
+      allow(described_class).to receive(:blocked?).and_return(true)
+      run_task { /STILL OPEN/ }
+    end
+
+    it "says that a cache inside each process can't be cleared from here" do
+      allow(Rails).to receive(:cache).and_return(ActiveSupport::Cache::MemoryStore.new)
+      run_task { /only.*this process/ }
+    end
+  end
+
   describe ".blocked?" do
     it "is false with no refusal" do
       expect(described_class.blocked?).to be false

@@ -221,4 +221,55 @@ RSpec.describe "Enliterator::Heartbeat bedrock auth lapse (v0.41.1)" do
     expect(row).to be_finished
     expect(row.warnings.join).to match(/bedrock unavailable/i)
   end
+
+  # The real client, pointed at a port where nothing listens. It wraps every refused,
+  # reset or unresolved connection in one class with the message "Connection error."
+  describe "a gateway that can't be reached" do
+    let(:closed_port) { TCPServer.open("127.0.0.1", 0) { |s| s.addr[1] } }
+
+    def gateway_down!
+      Enliterator.configure do |c|
+        c.gateway_base_url = "http://127.0.0.1:#{closed_port}/v1"
+        c.gateway_api_key = "made-up"
+        c.gateway_max_retries = 0
+        c.tending_facets = []
+        c.staffing = Enliterator::Staffing::Policy.new do
+          context("crs-reports") { facet :policy_analysis, tier: "cheap", terms: { issue_for_congress: "The issue." } }
+          ladder [ "cheap" ]
+        end
+      end
+      Enliterator::Adapters::LLM::Gateway.new(tier: "cheap", base_url: Enliterator.configuration.gateway_base_url, api_key: "made-up")
+    end
+
+    def expect_all_deferred(row, records, succeeded: 0)
+      expect(row.error).to be_nil
+      expect(row.finished_at).to be_present
+      expect(row.executed["frontier"]).to include("succeeded" => succeeded, "failed" => 0, "deferred" => records.size)
+      expect(records.map { |w| w.enliterator_visits.sole.status }.uniq).to eq([ "deferred" ])
+      expect(row.warnings.join).to match(/no connection/)
+    end
+
+    it "defers every reading, also beyond five, and the records come back on the next beat" do
+      seed_history!
+      records = Array.new(6) { |n| widget!("w#{n}") }
+      down = gateway_down!
+      allow(Enliterator).to receive(:llm).with(tier: "cheap").and_return(down)
+      expect_all_deferred(Enliterator::Heartbeat.beat!(budget: 100_000, skip_consider: true), records)
+
+      configure!(LapseStubLLM.new)
+      row = Enliterator::Heartbeat.beat!(budget: 100_000, skip_consider: true)
+      expect(row.executed.dig("frontier", "succeeded")).to eq(6)
+    end
+
+    it "defers the rest when it goes away in the middle of a cycle" do
+      seed_history!
+      Array.new(6) { |n| widget!("w#{n}") }
+      down, up, calls = gateway_down!, LapseStubLLM.new, 0
+      allow(Enliterator).to receive(:llm).with(tier: "cheap") { (calls += 1) == 1 ? up : down }
+      row = Enliterator::Heartbeat.beat!(budget: 100_000, skip_consider: true)
+      deferred = Enliterator::Visit.where(status: "deferred").map(&:tendable)
+      expect(deferred.size).to eq(5)
+      expect_all_deferred(row, deferred, succeeded: 1)
+    end
+  end
 end

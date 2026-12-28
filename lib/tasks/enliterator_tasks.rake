@@ -206,8 +206,14 @@ namespace :enliterator do
   task "gateway_budget:clear" => :environment do
     was = Enliterator::GatewayBudget.blocked?
     Enliterator::GatewayBudget.clear!
-    puts(was ? "[enliterator] gateway budget circuit CLEARED; the next call is the probe" :
-               "[enliterator] gateway budget circuit was not open")
+    puts(if Enliterator::GatewayBudget.blocked? then "[enliterator] gateway budget circuit is STILL OPEN: it could not be cleared"
+         elsif was then "[enliterator] gateway budget circuit CLEARED; the next call is the probe"
+         else "[enliterator] gateway budget circuit was not open"
+         end)
+    unless Enliterator::GatewayBudget.shared?
+      puts "[enliterator] the host's cache lives inside each process, so this cleared only its own: this process. " \
+           "Restart the others, or let the pause run out"
+    end
   end
 
   # Usage:

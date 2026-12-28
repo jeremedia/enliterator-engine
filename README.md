@@ -538,7 +538,7 @@ post-beat notice reports any clamp (v0.57.2).
 
 A cycle also degrades gracefully through **transient bedrock unavailability**
 (v0.41.1). All enliteration runs on a Bedrock credit with no fallback, so an
-expired AWS SSO session *or* a gateway timeout is treated as a **pause**, not a
+expired AWS SSO session, a gateway timeout *or* a gateway that can't be reached is treated as a **pause**, not a
 failure: the affected records are **deferred** (left on the frontier, no Visit),
 the considerer holds the scopes it can't reach (the ones it finished stay saved),
 and the cycle finishes clean (exit 0) so the deferred work resumes on the next
@@ -574,7 +574,7 @@ first attention and there is none left to protect. Any untended shelf anywhere
 keeps the split exactly as before.
 
 A visit attempted while the backend was transiently unavailable (an expired gateway credential, a
-timeout, a 5xx) is recorded `deferred`, not `failed` (v0.90.1), so the 24-hour failure backoff never
+timeout, a 5xx, no connection at all) is recorded `deferred`, not `failed` (v0.90.1), so the 24-hour failure backoff never
 holds it out of the next beat.
 
 ### Portability (v0.22 — move the enliteration, don't re-buy it)
@@ -1094,3 +1094,6 @@ marker, so use a shared store such as solid_cache), then one call goes out as th
 `config.on_gateway_blocked = ->(message) { ... }` is told once per burst. After the budget
 is raised or has reset, close the circuit by hand: `bin/rails enliterator:gateway_budget:clear`
 (or `FORCE=1 bin/rails enliterator:heartbeat`, whose forced beat is the probe).
+Without a shared store the visits are the circuit: only refusals by the gateway itself count, and
+clearing marks them in their `error`. With a memory store each process has its own circuit, and the
+task says that it can clear only its own.

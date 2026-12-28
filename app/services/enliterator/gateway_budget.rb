@@ -21,7 +21,9 @@ module Enliterator
   #   When the marker lapses ONE call goes out as the probe.
   # * `clear!` closes the circuit by hand (a forced beat, the rake task) once the
   #   budget has been raised or has reset; `retry_at` says when the next probe is.
-  # * A host with no real cache falls back to a visit-based circuit.
+  # * A host with no real cache falls back to a visit-based circuit: the newest refusal
+  #   by the GATEWAY that no hand has cleared. The engine's own refusals don't count, or
+  #   each try would start the pause again.
   module GatewayBudget
     module_function
 
@@ -37,13 +39,19 @@ module Enliterator
       false
     end
 
-    # The newest visit refused for budget, or nil.
+    # In the message of a local refusal, and so in the visit it leaves.
+    NOT_SENT = "call not sent"
+    # Put before a visit's error by clear!, so that the refusal no longer counts.
+    CLEARED  = "[budget circuit cleared by hand"
+
+    # The newest visit refused for budget by the gateway and not cleared, or nil.
     def last_refusal
       refusals.where("created_at > ?", OPENING_WINDOW.ago).order(created_at: :desc).first
     end
 
     def refusals
       Enliterator::Visit.where(status: "deferred").where("error ~* ?", BUDGET_RX.source)
+                        .where.not("error LIKE ?", "%#{NOT_SENT}%").where.not("error LIKE ?", "#{CLEARED}%")
     end
 
     # The circuit marker lives in the HOST's cache (Rails.cache), not in Visit rows:
@@ -75,11 +83,20 @@ module Enliterator
     end
 
     # Close the circuit by hand (budget raised or reset): the next call is the probe.
+    # Without a cache the visits are the circuit. They keep their error, marked as cleared.
     def clear!
-      cache&.delete(MARK_KEY)
-      cache&.delete(ANNOUNCE_KEY)
+      if cache
+        cache.delete(MARK_KEY)
+        cache.delete(ANNOUNCE_KEY)
+      else
+        refusals.where("created_at > ?", OPENING_WINDOW.ago)
+                .update_all([ "error = ? || error", "#{CLEARED} #{Time.current.utc.iso8601}] " ])
+      end
       true
     end
+
+    # Can one process see and clear what another one has marked? Not in a memory store.
+    def shared? = !(defined?(ActiveSupport::Cache::MemoryStore) && cache.is_a?(ActiveSupport::Cache::MemoryStore))
 
     # Human words for "when": the marker's own time plus the probe interval.
     def retry_at
@@ -153,7 +170,7 @@ module Enliterator
         define_method(m) do |*args, **kw, &blk|
           if Enliterator::GatewayBudget.blocked?
             raise Enliterator::GatewayBudget::Blocked,
-                  "litellm.BudgetExceededError: gateway budget exhausted (circuit open, call not sent; #{Enliterator::GatewayBudget.when_clause}; clear: rake enliterator:gateway_budget:clear)"
+                  "litellm.BudgetExceededError: gateway budget exhausted (circuit open, #{Enliterator::GatewayBudget::NOT_SENT}; #{Enliterator::GatewayBudget.when_clause}; clear: rake enliterator:gateway_budget:clear)"
           end
           begin
             @target.public_send(m, *args, **kw, &blk)
