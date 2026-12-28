@@ -30,7 +30,7 @@ module Enliterator
     # at, chars: the whole stretch in the source, omitted parts included.
     # quote: the source's own words, with " … " where the passage left something out.
     # pieces: [at, chars] of each piece. occurrences: how often the passage stands there,
-    # overlapping places counted once.
+    # overlapping places included.
     Place = Data.define(:at, :chars, :quote, :pieces, :occurrences)
 
     MIN_CHARS  = 20
@@ -57,15 +57,30 @@ module Enliterator
     # Letters, accents and digits of scripts that put spaces between words.
     WORD     = /[[\p{L}\p{M}\p{N}]&&[^\p{Han}\p{Hiragana}\p{Katakana}\p{Thai}\p{Lao}\p{Khmer}\p{Myanmar}]]/
 
+    # Signs that join two numbers into one expression ("3/4", "5 – 10", "3 : 4"), with or
+    # without spaces, and also stand between a number and a word, where they join nothing.
+    # Punctuation set the usual way ("in 1990, 40 people") joins nothing either.
+    JOINS       = [ "[\\/⁄\\-#{LONG_DASH}]", "--" ].freeze
+    PUNCTUATION = "[:.,]"
+    # Signs that calculate or estimate. The expression goes on whatever follows them.
+    CALCULATES  = "[[\\p{Sm}·^]&&[^⁄]]"
+    MONEY       = "[€$£¥]"
+
+    # A lookbehind can't hold "maybe a space", so each spelling is written out.
+    NOT_JOINED  = [ *JOINS.flat_map { |sign| [ sign, "#{sign} ", " #{sign}", " #{sign} " ] }, " #{PUNCTUATION} " ]
+                  .flat_map { |between| [ "(?<!\\p{N}#{between})", "(?<!\\p{N}#{between}#{MONEY})" ] }.join
+
     # Right before a number: the start, a space, an opening mark, a sign of currency or
     # count, a letter of a script without spaces, a long dash. Never when another number
-    # stands directly before that.
+    # stands directly before that, or before a sign that joins the two.
     NUMBER_BEGINS = "(?<=\\A|[ \"'(\\[{€$£¥#№§]|[\\p{Han}\\p{Hiragana}\\p{Katakana}\\p{Thai}\\p{Lao}\\p{Khmer}\\p{Myanmar}]|#{LONG_DASH}|--)" \
-                    "(?<!\\p{N}[^ ])(?<!\\p{N}--)(?<!-[€$£¥])(?<!\\p{Sm} )(?<![负負])"
-    # Right after one: the end, a space, a closing mark or long dash that no number
-    # follows, a unit. Not a space before a group of three digits, a fraction or a sum.
-    NUMBER_ENDS   = "(?=\\z| (?!\\p{Nd}{3}(?!\\p{Nd})|\\p{Nd}+[\\/⁄]|\\p{No}|\\p{Sm})" \
-                    "|[.,;:!?\"')\\]}#{LONG_DASH}]++(?!\\p{N})|--(?!\\p{N})|[%‰°€$£¥](?!-?\\p{N}))"
+                    "(?<!\\p{N}[^ ])(?<!-#{MONEY})(?<!#{CALCULATES} )(?<![负負])#{NOT_JOINED}"
+    # Right after one: the end, a space, a closing mark or long dash, a unit. Not when a
+    # number follows the mark, nor a space before a group of three digits, a fraction, a
+    # sum, or a sign that joins it to the next number.
+    NUMBER_ENDS   = "(?=\\z| (?!\\p{Nd}{3}(?!\\p{Nd})|\\p{Nd}+[\\/⁄]|\\p{No}|#{CALCULATES}" \
+                    "|(?:#{JOINS.join("|")}|#{PUNCTUATION}) ?#{MONEY}?\\p{N})" \
+                    "|[.,;:!?\"')\\]}]++(?!\\p{N})|(?:#{LONG_DASH}|--)(?! ?#{MONEY}?\\p{N})|[%‰°€$£¥](?!-?\\p{N}))"
 
     class << self
       def find(source, passage) = new(source).find(passage)
@@ -194,9 +209,10 @@ module Enliterator
                 occurrences: places.length)
     end
 
-    # Every place of the pattern in the folded text, in order, as byte offsets.
+    # Every place of the pattern in the folded text, in order, as byte offsets. Looking
+    # ahead takes no text, so places that overlap are all there.
     def matches(pattern)
-      @folded.to_enum(:scan, pattern).map { Regexp.last_match.byteoffset(0) }
+      @folded.to_enum(:scan, /(?=(#{pattern}))/).map { Regexp.last_match.byteoffset(1) }
     end
 
     # A place for every further piece, each within reach of the one before, or nil.

@@ -144,6 +144,51 @@ RSpec.describe Enliterator::PassageFinder do
     found "a long dash copied as a hyphen",     source: "He left—she stayed.", passage: "He left-she stayed", quote: "He left—she stayed"
   end
 
+  # What may stand between a number at a passage's edge and what is next to it. For each
+  # sign four spellings: "3/4", "3 / 4", "3 /4", "3/ 4". + is found, - is not.
+  describe "a sign beside the number at a passage's edge" do
+    spellings = [ "%s", " %s ", " %s", "%s " ]
+    signs = {
+      #                      another number    a letter
+      #                      end    begin      end    begin
+      "/ ⁄ - –"         => [ "----", "----",   "-++-", "-+-+" ],
+      "—"               => [ "----", "----",   "++++", "++++" ],
+      ": . ,"           => [ "---+", "---+",   "++++", "-+-+" ],
+      "· × ^ ~ ±"       => [ "----", "----",   "----", "----" ]
+    }
+    cases = signs.flat_map { |row, answers| row.split.map { |sign| [ sign, answers ] } }
+
+    cases.each do |sign, answers|
+      spellings.each_with_index do |spelling, i|
+        between = format(spelling, sign)
+        [ [ "It rose to 3#{between}4 of it then", "It rose to 3" ],
+          [ "It rose to 3#{between}4 of it then", "4 of it then" ],
+          [ "It rose to 3#{between}all of it then", "It rose to 3" ],
+          [ "It rose to all#{between}4 of it then", "4 of it then" ] ].each_with_index do |(source, passage), column|
+          expected = answers[column][i] == "+"
+          it "#{expected ? "finds" : "doesn't find"} #{passage.inspect} in #{source.inspect}" do
+            expect(find(source, passage).present?).to be(expected)
+          end
+        end
+      end
+    end
+
+    found   "a number before a word",           source: "It rose to 3 all of it", passage: "It rose to 3"
+    found   "a number after a word",            source: "It rose to all 4 of it", passage: "4 of it"
+    found   "one number of two with a space",   source: "It rose to 3 4 of it",   passage: "It rose to 3"
+    found   "the other number of the two",      source: "It rose to 3 4 of it",   passage: "4 of it"
+    refused "a number with a letter behind it", source: "It rose to 3all of it",  passage: "It rose to 3"
+    refused "a number with a letter before it", source: "It rose to all4 of it",  passage: "4 of it"
+    refused "the head of a longer number",      source: "It rose to 34 of it",    passage: "It rose to 3"
+    refused "the tail of a longer number",      source: "It rose to 34 of it",    passage: "4 of it"
+
+    refused "a range with a typed long dash",       source: "It rose by 5 -- 10 percent", passage: "It rose by 5"
+    refused "the end of that range",                source: "It rose by 5 -- 10 percent", passage: "10 percent"
+    refused "a range of sums of money",             source: "It rose by 5 – €10 million", passage: "It rose by 5"
+    refused "the end of a range of sums of money",  source: "It rose by €5 – €10 million", passage: "10 million"
+    found   "a thought between two long dashes",    source: "There were 5 – a record – last year", passage: "There were 5"
+  end
+
   describe "what counts as the same character" do
     found "text across line breaks and runs of spaces",
           source: "the old\n   town\thall", passage: "the old town hall", quote: "the old\n   town\thall"
@@ -174,6 +219,13 @@ RSpec.describe Enliterator::PassageFinder do
   end
 
   describe "omissions" do
+    it "finds a piece that overlaps itself in the text" do
+      source = "The witness said very very very clearly. The hearing ended."
+      place  = find(source, "The witness said very … very very … The hearing ended")
+      expect(place.quote).to eq("The witness said very … very very … The hearing ended")
+      expect(find("so it was very very very clear", "very very").occurrences).to eq(2)
+    end
+
     source = "The council met on Monday in the old town hall, after a long delay, and adjourned at noon."
 
     [ "…", "...", "[…]", "[...]", "(...)" ].each do |mark|
