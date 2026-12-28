@@ -94,6 +94,13 @@ module Enliterator
       status
     end
 
+    # A human stands behind this claim: a curator correction (correct_claim!) or a
+    # human-attributed anchor — locked AND attributed to a human. Host seeds
+    # (attributed_to "host") are NOT human-authored; their warrant rests on `status`.
+    def human_authored?
+      locked && attributed_to.to_s.start_with?("human")
+    end
+
     # The effective audit verdict for THIS claim as `[source, verdict]`, or nil when
     # unaudited — the canonical human-outranks-examiner precedence
     # (Audit.effective_verdict_pairs), the single source of truth shared with the Atlas.
@@ -310,13 +317,6 @@ module Enliterator
                                facet: facet, status: "succeeded")
                         .where.not(source_digest: nil)
                         .order(:started_at).last&.source_digest
-    end
-
-    # A human stands behind this claim: a curator correction (correct_claim!) or a
-    # human-attributed anchor — locked AND attributed to a human. Host seeds
-    # (attributed_to "host") are NOT human-authored; their warrant rests on `status`.
-    def human_authored?
-      locked && attributed_to.to_s.start_with?("human")
     end
   end
 end

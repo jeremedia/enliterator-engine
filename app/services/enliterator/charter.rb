@@ -102,8 +102,7 @@ module Enliterator
     #   equal value     → NOOP (correct_claim! doesn't compare — we must, or
     #                     every re-tell mints a redundant supersession)
     #   changed value   → correct_claim! (mint + supersede — the charter is an
-    #                     identity DOCUMENT; its edits are auditable history,
-    #                     unlike assert's in-place host seeds)
+    #                     identity DOCUMENT; its edits are auditable history)
     # Both paths land human-attributed ("human:<by>") → `.understanding`.
     # Telling a field closes its open charter lacuna.
     def tell!(by: "curator", **fields)
