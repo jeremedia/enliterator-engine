@@ -969,10 +969,19 @@ the vocabulary can be tended where it is actually too narrow.
 **`assert_claim!` — host metadata as locked claims.** Some facts the LLM should
 never derive: an authoritative `published_at`, an institution pulled straight from
 the source record. `tendable.assert_claim!(key:, value:, locked: true, status:
-"verified", attributed_to: "host")` seeds (or in-place upserts) such a fact as a
-first-class, **locked**, verified Claim — idempotent, and it creates no Visit
-(this is import, not tending). Because reconcile NOOPs locked claims on UPDATE, a
-host-asserted claim survives all subsequent tending untouched.
+"verified", attributed_to: "host")` seeds such a fact as a first-class, **locked**,
+verified Claim. It creates no Visit (this is import, not tending). The same fact again
+changes nothing; a changed one makes a new claim and supersedes the old one, so the
+history keeps both. Because reconcile NOOPs locked claims on UPDATE, a host-asserted
+claim survives all subsequent tending untouched.
+
+**A person's ruling wins over the host.** Where a person corrected the claim, or ruled
+that there is no value, `assert_claim!` writes nothing, logs `assert_claim! refused` and
+returns the person's claim, on which `assertion_refused?` is true. **Check that in an
+import, and report the number:** the call doesn't raise, so that one corrected record
+doesn't stop the rest. `retract_claim!` doesn't take a ruling back either; it logs that
+and returns nil. If your import has the better fact, a person has to say so,
+on the review page or with `attributed_to: "human:<name>"`.
 
 **Back-compat.** Every contract behavior is gated on a contract being present.
 A facet declared with `assign` (or never declared) is unconstrained: open keys,

@@ -51,7 +51,7 @@ RSpec.describe Enliterator::Tendable, "#assert_claim!" do
   end
 
   describe "idempotency" do
-    it "updates the same live claim in place on a second call — no duplicate" do
+    it "leaves the same live claim on a second call — no duplicate" do
       first  = widget.assert_claim!(key: "author", value: "Ada Lovelace")
       second = widget.assert_claim!(key: "author", value: "Ada Lovelace")
 
@@ -59,13 +59,139 @@ RSpec.describe Enliterator::Tendable, "#assert_claim!" do
       expect(widget.enliterator_claims.where(key: "author").count).to eq(1)
     end
 
-    it "applies a changed value to the same live claim (still one row)" do
-      first   = widget.assert_claim!(key: "author", value: "A. Lovelace")
-      updated = widget.assert_claim!(key: "author", value: "Ada Lovelace")
+    it "knows its own value again in the form the database gives it back" do
+      [ { year: 1950 }, [ :a, "b" ], Date.new(1950, 1, 2), 1.5 ].each_with_index do |value, i|
+        first = widget.assert_claim!(key: "fact #{i}", value: value)
+        expect(widget.assert_claim!(key: "fact #{i}", value: value)).to eq(first)
+      end
+    end
+  end
 
-      expect(updated.id).to eq(first.id)
-      expect(updated.reload.value).to eq("Ada Lovelace")
-      expect(widget.enliterator_claims.where(key: "author").count).to eq(1)
+  # A claim is never edited in place: what stood before stays in the record's history.
+  describe "over a claim that stands" do
+    def live(key = "author", context: nil) = widget.enliterator_claims.live.where(key: key, context: context).order(:id).to_a
+
+    def expect_replaced(old, fresh)
+      expect(live).to eq([ fresh ])
+      expect(old.reload).to have_attributes(status: "superseded", superseded_by_id: fresh.id)
+      expect(fresh.derived_from).to eq([ { "type" => "claim", "id" => old.id } ])
+    end
+
+    it "a changed value replaces the host's own claim and keeps the earlier one" do
+      old   = widget.assert_claim!(key: "author", value: "A. Lovelace")
+      fresh = widget.assert_claim!(key: "author", value: "Ada Lovelace")
+      expect(fresh.value).to eq("Ada Lovelace")
+      expect_replaced(old, fresh)
+      expect(old.value).to eq("A. Lovelace")
+    end
+
+    it "a changed lock, status, name or tier replaces it too" do
+      { locked: false, status: "asserted", attributed_to: "catalogue", tier: "import" }.each do |name, changed|
+        widget.enliterator_claims.live.update_all(status: "superseded")
+        old = widget.assert_claim!(key: "author", value: "Ada Lovelace")
+        expect_replaced(old, widget.assert_claim!(key: "author", value: "Ada Lovelace", name => changed))
+      end
+    end
+
+    it "replaces a reading's claim, even one that says the same, so the fact doesn't pass for the reader's" do
+      visit = widget.enliterator_visits.create!(facet: "metadata", status: "succeeded")
+      old   = widget.enliterator_claims.create!(key: "author", value: "Ada Lovelace", status: "verified", locked: true,
+                                                attributed_to: "host", visit: visit)
+      fresh = widget.assert_claim!(key: "author", value: "Ada Lovelace")
+      expect_replaced(old, fresh)
+      expect(fresh.visit).to be_nil
+      expect(old.visit).to eq(visit)
+    end
+
+    it "writes nothing if the earlier claim can't be retired" do
+      old = widget.assert_claim!(key: "author", value: "A. Lovelace")
+      allow_any_instance_of(Enliterator::Claim).to receive(:supersede!).and_raise("no")
+      expect { widget.assert_claim!(key: "author", value: "Ada Lovelace") }.to raise_error("no")
+      expect(live).to eq([ old ])
+    end
+  end
+
+  describe "over a person's ruling" do
+    let(:logged) { [] }
+
+    before do
+      allow(Enliterator).to receive(:logger).and_return(double("logger").tap { |l|
+        %i[info warn error debug].each { |m| allow(l).to receive(m) { |text = nil| logged << text.to_s } }
+      })
+    end
+
+    def live(key = "author") = widget.enliterator_claims.live.where(key: key).order(:id).to_a
+
+    let(:corrected) do
+      widget.correct_claim!(widget.assert_claim!(key: "author", value: "A. Lovelace"), value: "Ada Lovelace", note: "J")
+    end
+    let(:adjudicated) { widget.adjudicate_absent!(key: "author", note: "J") }
+
+    it "keeps a correction, says so in the log without the value, and gives it back" do
+      ruling = corrected
+      expect(widget.assert_claim!(key: "author", value: "A. Lovelace")).to eq(ruling)
+      expect(live).to eq([ ruling ])
+      expect(ruling.reload).to have_attributes(value: "Ada Lovelace", attributed_to: "human:J", locked: true, status: "verified")
+      expect(logged.grep(/assert_claim! refused.*claim ##{ruling.id}/).size).to eq(1)
+      expect(logged.join).not_to include("Lovelace")
+    end
+
+    it "tells the caller whether its fact was refused" do
+      corrected
+      expect(widget.assert_claim!(key: "author", value: "A. Lovelace").assertion_refused?).to be(true)
+      # Not a property of the claim: the next answer speaks for itself.
+      expect(widget.assert_claim!(key: "author", value: "Ada Lovelace").assertion_refused?).to be(false)
+      expect(live.first.assertion_refused?).to be(false)
+      taken = widget.assert_claim!(key: "title", value: "T")
+      again = widget.assert_claim!(key: "title", value: "T")
+      expect([ taken, again ].map(&:assertion_refused?)).to eq([ false, false ])
+    end
+
+    it "keeps a ruling that there is no value" do
+      ruling = adjudicated
+      expect(widget.assert_claim!(key: "author", value: "A. Lovelace")).to eq(ruling)
+      expect(live).to eq([ ruling ])
+      expect(ruling.reload).to have_attributes(value: "", attributed_to: "human:J")
+    end
+
+    it "logs nothing when the host says what the person said" do
+      ruling = corrected
+      widget.assert_claim!(key: "author", value: "Ada Lovelace")
+      expect(ruling.reload.attributed_to).to eq("human:J")
+      expect(logged).to be_empty
+    end
+
+    it "keeps it beside an old duplicate as well, whichever is newer" do
+      ruling = corrected
+      other  = widget.enliterator_claims.create!(key: "author", value: "x", locked: true, status: "verified", attributed_to: "host")
+      expect(widget.assert_claim!(key: "author", value: "A. Lovelace")).to eq(ruling)
+      expect(live).to eq([ ruling, other ])
+      expect([ ruling, other ].map { |c| c.reload.value }).to eq([ "Ada Lovelace", "x" ])
+    end
+
+    it "is not bound by a ruling on another key or in another context" do
+      corrected
+      expect(widget.assert_claim!(key: "title", value: "T").value).to eq("T")
+      context = Enliterator::Context.create!(key: "c", name: "C")
+      expect(widget.assert_claim!(key: "author", value: "A. Lovelace", context: context).value).to eq("A. Lovelace")
+    end
+
+    it "lets another person's word replace it, with the first in the history" do
+      ruling = corrected
+      fresh  = widget.assert_claim!(key: "author", value: "Countess of Lovelace", attributed_to: "human:K")
+      expect(live).to eq([ fresh ])
+      expect(ruling.reload).to have_attributes(value: "Ada Lovelace", superseded_by_id: fresh.id)
+    end
+
+    it "is not taken back by retract_claim!, which takes back the host's own" do
+      ruling = corrected
+      expect(widget.retract_claim!(key: "author")).to be_nil
+      expect(live).to eq([ ruling ])
+      expect(logged.grep(/retract_claim! refused.*claim ##{ruling.id}/).size).to eq(1)
+
+      other = widget.enliterator_claims.create!(key: "author", value: "x", locked: true, status: "verified", attributed_to: "host")
+      expect(widget.retract_claim!(key: "author")).to eq(other)
+      expect(live).to eq([ ruling ])
     end
   end
 

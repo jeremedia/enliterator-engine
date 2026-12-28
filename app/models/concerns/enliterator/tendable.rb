@@ -93,38 +93,92 @@ module Enliterator
       scope.maximum(:finished_at)
     end
 
+    # Writers of this record's claims take turns here: a reading, and the four
+    # methods below. The lock is a Postgres advisory lock on the record, held until
+    # the outermost transaction commits. The block's writes land together or not at
+    # all, also when the caller has a transaction open and catches the error itself
+    # (hence requires_new). The host's own row is not locked. Reads inside skip the
+    # query cache: what stands must be read after the wait, not before.
+    #
+    # Two limits. Writes past these methods don't take the lock: imports
+    # (Portability) and raw SQL. And a caller that writes many records in ONE
+    # transaction of its own holds each lock to the end of it: take the records in a
+    # fixed order, or two such callers can deadlock (Postgres then stops one of them
+    # with an error).
+    #
+    # A caller that rolls back its own transaction after this has succeeded should
+    # `reload` the record: Rails still holds the claims (and a visit) as new ones, and
+    # the next save would write them.
+    def with_claims_lock(&block)
+      held = association(:enliterator_claims).target.select(&:new_record?)
+      done = false
+      Enliterator::Claim.transaction(requires_new: true) do
+        connection = Enliterator::Claim.connection
+        name       = "enliterator_claims:#{self.class.polymorphic_name}:#{id}"
+        connection.execute("SELECT pg_advisory_xact_lock(hashtextextended(#{connection.quote(name)}, 0))")
+        Enliterator::Claim.uncached(&block)
+      end.tap { done = true }
+    ensure
+      forget_discarded_claims(held) unless done
+    end
+
+    # Rails keeps rolled-back claims in memory as new ones, and would write them the
+    # next time the host saves this record. Drops them, but none the host built itself.
+    def forget_discarded_claims(held)
+      # In place: assigning `target` would mark the claims as loaded, without the
+      # ones that stand in the table.
+      association(:enliterator_claims).target.reject! { |c| c.new_record? && held.none? { |own| own.equal?(c) } }
+    end
+    private :forget_discarded_claims
+
     # Locked-claim import. Seed structured host metadata as a
     # first-class, governed Claim the LLM never derives — e.g. an authoritative
-    # `published_at` pulled from the source record. Upserts THIS record's live claim
-    # for `key`: if a live claim exists (superseded_by_id nil AND not tombstoned) it
-    # is updated in place; otherwise a new claim is created. Idempotent — calling
-    # twice with the same args is a no-op beyond touching the row. Does NOT create a
-    # Visit (this is import, not tending). Because reconcile NOOPs locked claims on
-    # UPDATE, a locked claim seeded here survives all subsequent tending untouched.
+    # `published_at` pulled from the source record. Leaves ONE live claim of the
+    # host's for `key`. The same fact again changes nothing. Anything else about it
+    # (value, lock, status, name, tier) makes a new claim and supersedes the one that
+    # stood, a reading's included, so the history keeps both. Does NOT create a Visit
+    # (this is import, not tending). Because reconcile NOOPs locked claims on UPDATE, a
+    # locked claim seeded here survives all subsequent tending untouched.
+    #
+    # A PERSON'S RULING WINS over the host (Claim#human_authored?: a correction, or the
+    # ruling that there is no value). It stays, the log says so, and it is what comes
+    # back, with `assertion_refused?` true, so that an import can count these. Only a person's word
+    # (attributed_to: "human…") replaces it.
     # v0.13: context-scoped — `context: nil` asserts at root (NULL, the root
     # rule), exactly where all pre-v0.13 locked claims already live.
     def assert_claim!(key:, value:, locked: true, status: "verified", attributed_to: "host", tier: nil, context: nil)
       attrs = {
-        value:         value,
+        value:         value.as_json,   # as the database gives it back, to compare
         locked:        locked,
         status:        status,
         attributed_to: attributed_to,
         tier:          tier
       }
 
-      existing = enliterator_claims.live.find_by(key: key, context_id: context&.id)
-      if existing
-        existing.update!(**attrs)
-        existing
-      else
-        enliterator_claims.create!(key: key, context: context, **attrs)
+      with_claims_lock do
+        standing = standing_claims(key, context)
+        ruling   = standing.find(&:human_authored?)
+        if ruling && !attributed_to.to_s.start_with?("human")
+          ruling.assertion_refused = ruling.value != attrs[:value]
+          refused_by_ruling("assert_claim!", ruling) if ruling.assertion_refused?
+          next ruling
+        end
+
+        old = ruling || standing.first
+        next old if old && old.visit_id.nil? && attrs.all? { |name, given| old[name] == given }
+
+        fresh = enliterator_claims.create!(
+          key: key, context: context, **attrs,
+          derived_from: old ? [ { "type" => "claim", "id" => old.id } ] : []
+        )
+        old&.supersede!(fresh)
+        fresh
       end
     end
 
     # Correct a wrong claim with a human verdict (v0.18, the Review surface's
-    # write path). NOT assert_claim! — that updates in place, which would
-    # mutate the audited value under its own audit row and violate the claims
-    # contract ("never edited in place"). This mints a NEW claim — same key,
+    # write path). NOT assert_claim! — that is the host's word, and a
+    # person's ruling refuses it. This mints a NEW claim — same key,
     # SAME context (reconcile is context-scoped), locked (curator anchor:
     # future reconciles NOOP it), verified, human-attributed, derived from the
     # claim it corrects — then supersedes the old one. literacy_state carries
@@ -134,23 +188,26 @@ module Enliterator
     # surface should re-check liveness and render the successor instead).
     def correct_claim!(claim, value:, note: nil)
       raise ArgumentError, "claim belongs to a different record" unless claim.tendable == self
-      if claim.superseded_by_id.present? || claim.status == "superseded"
-        raise Enliterator::Claim::AlreadySuperseded,
-              "claim ##{claim.id} (#{claim.key}) was superseded after examination"
-      end
+      with_claims_lock do
+        if claim.superseded_by_id.present? || claim.status == "superseded" ||
+           !enliterator_claims.live.exists?(claim.id)
+          raise Enliterator::Claim::AlreadySuperseded,
+                "claim ##{claim.id} (#{claim.key}) was superseded after examination"
+        end
 
-      fresh = enliterator_claims.create!(
-        key:           claim.key,
-        context_id:    claim.context_id,
-        value:         value,
-        locked:        true,
-        status:        "verified",
-        visit:         nil,
-        attributed_to: note.present? ? "human:#{note}" : "human",
-        derived_from:  [ { "type" => "claim", "id" => claim.id } ]
-      )
-      claim.supersede!(fresh)
-      fresh
+        fresh = enliterator_claims.create!(
+          key:           claim.key,
+          context_id:    claim.context_id,
+          value:         value,
+          locked:        true,
+          status:        "verified",
+          visit:         nil,
+          attributed_to: note.present? ? "human:#{note}" : "human",
+          derived_from:  [ { "type" => "claim", "id" => claim.id } ]
+        )
+        claim.supersede!(fresh)
+        fresh
+      end
     end
 
     # Adjudicate a key ABSENT (v0.73, the /review retract lane's write path):
@@ -184,42 +241,44 @@ module Enliterator
 
       key_s    = key.to_s
       ctx_id   = context&.id
-      siblings = enliterator_claims.live.where(key: key_s, context_id: ctx_id).to_a
+      with_claims_lock do
+        siblings = enliterator_claims.live.where(key: key_s, context_id: ctx_id).to_a
 
-      if claim && (claim.superseded_by_id.present? || claim.status == "superseded") && siblings.empty?
-        raise Enliterator::Claim::AlreadySuperseded,
-              "claim ##{claim.id} (#{claim.key}) was superseded and no live claim remains for the key"
+        if claim && (claim.superseded_by_id.present? || claim.status == "superseded") && siblings.empty?
+          raise Enliterator::Claim::AlreadySuperseded,
+                "claim ##{claim.id} (#{claim.key}) was superseded and no live claim remains for the key"
+        end
+
+        if (conflict = siblings.find { |s| s.locked && !Enliterator::Claim.blank_value?(s.value) })
+          raise Enliterator::Claim::AdjudicationConflict,
+                "a curator already ruled a VALUE for #{key_s} (locked claim ##{conflict.id}: #{conflict.value.inspect}) — adjudicating absence over it is a contradiction"
+        end
+
+        anchor = siblings.find { |s| s.locked && Enliterator::Claim.blank_value?(s.value) }
+        others = siblings - [ anchor ].compact
+
+        # v0.76 fan fix: derived_from records EVERY claim this adjudication
+        # supersedes (lineage refs, role-less), not just the passed one — the
+        # provenance must match the fan `supersede!` actually performs. Pure-
+        # lacuna case writes [] (the column default; nil was an inconsistency).
+        lineage = (siblings + (claim ? [ claim ] : [])).uniq(&:id)
+                    .map { |s| { "type" => "claim", "id" => s.id } }
+        fresh = anchor || enliterator_claims.create!(
+          key:           key_s,
+          context_id:    ctx_id,
+          value:         "",
+          locked:        true,
+          status:        "verified",
+          visit:         nil,
+          attributed_to: note.present? ? "human:#{note}" : "human",
+          derived_from:  lineage
+        )
+        others.each { |s| s.supersede!(fresh) }
+
+        enliterator_lacunae.open.where(key: key_s, context_id: ctx_id)
+                           .each { |l| l.close!(reason: "adjudicated") }
+        fresh
       end
-
-      if (conflict = siblings.find { |s| s.locked && !Enliterator::Claim.blank_value?(s.value) })
-        raise Enliterator::Claim::AdjudicationConflict,
-              "a curator already ruled a VALUE for #{key_s} (locked claim ##{conflict.id}: #{conflict.value.inspect}) — adjudicating absence over it is a contradiction"
-      end
-
-      anchor = siblings.find { |s| s.locked && Enliterator::Claim.blank_value?(s.value) }
-      others = siblings - [ anchor ].compact
-
-      # v0.76 fan fix: derived_from records EVERY claim this adjudication
-      # supersedes (lineage refs, role-less), not just the passed one — the
-      # provenance must match the fan `supersede!` actually performs. Pure-
-      # lacuna case writes [] (the column default; nil was an inconsistency).
-      lineage = (siblings + (claim ? [ claim ] : [])).uniq(&:id)
-                  .map { |s| { "type" => "claim", "id" => s.id } }
-      fresh = anchor || enliterator_claims.create!(
-        key:           key_s,
-        context_id:    ctx_id,
-        value:         "",
-        locked:        true,
-        status:        "verified",
-        visit:         nil,
-        attributed_to: note.present? ? "human:#{note}" : "human",
-        derived_from:  lineage
-      )
-      others.each { |s| s.supersede!(fresh) }
-
-      enliterator_lacunae.open.where(key: key_s, context_id: ctx_id)
-                         .each { |l| l.close!(reason: "adjudicated") }
-      fresh
     end
 
     # Retract a host-asserted claim (v0.17): tombstone the live claim for
@@ -234,11 +293,27 @@ module Enliterator
     # re-asserts the claim straight over it (PROBE A, v0.72 campaign). For a
     # curator's "this should not exist", use adjudicate_absent! — the locked
     # blank is the ruling that HOLDS.
+    #
+    # A person's ruling stays here too: the host takes back only what isn't one.
     def retract_claim!(key:, context: nil)
-      claim = enliterator_claims.live.find_by(key: key, context_id: context&.id)
-      return nil if claim.nil?
-      claim.update!(status: "superseded")
-      claim
+      with_claims_lock do
+        rulings, others = standing_claims(key, context).partition(&:human_authored?)
+        claim = others.first
+        refused_by_ruling("retract_claim!", rulings.first) if claim.nil? && rulings.any?
+        claim&.update!(status: "superseded")
+        claim
+      end
+    end
+
+    # The live claims of a key in one context: locked before unlocked, then the newest.
+    private def standing_claims(key, context)
+      enliterator_claims.live.where(key: key, context_id: context&.id)
+                        .order(locked: :desc, created_at: :desc, id: :desc).to_a
+    end
+
+    private def refused_by_ruling(method, ruling)
+      Enliterator.logger&.warn("[enliterator] #{method} refused: a person's ruling stands " \
+                               "(claim ##{ruling.id} on #{self.class.name}/#{id})")
     end
 
     class_methods do
