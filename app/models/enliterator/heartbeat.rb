@@ -514,6 +514,12 @@ module Enliterator
         begin
           outcomes[key] = Enliterator::Considerer.new(context: ctx).consider!
           log("considerer #{Enliterator.log_context(ctx)}: #{outcomes[key].map { |k, v| "#{k}=#{v}" }.join(' ')}")
+        rescue Enliterator::InHouse::Refused => e
+          # The host's in-house mark lacks its scope. That holds for every scope of
+          # this phase, and is no reason to stop the rest of the cycle.
+          run_warnings << "considerer: refused — #{e.message}"
+          log("considerer: refused (in-house only records without a scope of them) — phase skipped")
+          break
         rescue => e
           # v0.41.1: transient bedrock unavailability (expired token OR timeout)
           # holds THIS scope for the next beat — scopes already considered stay

@@ -19,6 +19,8 @@ module Enliterator
     SNIPPET   = 280      # chars of record text used as an identifying snippet
     VALUE_MAX = 200      # chars per claim value in the prompt
 
+    # +synopsis+: a portrait of the caller's own. It goes to the model as it is, so the
+    # caller answers for what is in it (audience scope, in-house only records).
     def initialize(llm: nil, embedder: Enliterator.embedder, synopsis: nil,
                    retrieve_k: 5, history_cap: 6, context: nil)
       @llm         = llm

@@ -20,7 +20,8 @@ RSpec.describe "Enliterator::Tending::Visitor on-prem constraint (staffing path)
       @calls      = 0
     end
 
-    def model_id = "model-#{@tier}"
+    # As the gateway adapter: it goes by its tier's name.
+    def model_id = @tier
 
     def tend(text:, facet:, state:, neighbors:, tags: [])
       @calls += 1

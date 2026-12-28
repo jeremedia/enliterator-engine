@@ -143,6 +143,40 @@ RSpec.describe "in-house only records" do
       secret.tend!(facet: "summary", llm: inside, embedder: null)
       expect(inside).to be_saw(WORD)
     end
+
+    # Without a gateway, Enliterator.llm gives the host's one adapter for every tier.
+    describe "when an in-house tier's name leads to another model" do
+      def every_tier_is!(model)
+        allow(Enliterator).to receive(:llm).and_call_original
+        Enliterator.configure { |c| c.gateway_api_key = nil; c.llm_adapter = model }
+      end
+
+      it "refuses if that model is outside, before a visit is recorded" do
+        every_tier_is!(outside)
+        expect { expect { secret.tend!(facet: "summary", embedder: null) }
+          .to raise_error(Enliterator::InHouse::Refused) }.not_to change(Enliterator::Visit, :count)
+        expect(outside.seen).to be_empty
+        open.tend!(facet: "summary", embedder: null)
+        expect(outside.seen.size).to eq(1)
+      end
+
+      it "reads if that model is in-house, by its own name or its own answer" do
+        every_tier_is!(inside)
+        secret.tend!(facet: "summary", embedder: null)
+        expect(inside).to be_saw(WORD)
+        house = RecordingModel.new("whatever").tap { |m| def m.on_prem? = true }
+        every_tier_is!(house)
+        secret.tend!(facet: "summary", embedder: null)
+        expect(house).to be_saw(WORD)
+      end
+
+      it "refuses nothing where no record is marked" do
+        Widget.define_method(:enliterator_on_prem_only?) { false }
+        every_tier_is!(outside)
+        secret.tend!(facet: "summary", embedder: null)
+        expect(outside).to be_saw(WORD)
+      end
+    end
   end
 
   describe "deep reading" do
@@ -202,6 +236,41 @@ RSpec.describe "in-house only records" do
       policy!(first: "inside", ladder: %w[inside])
       open.tend!(facet: "summary", embedder: null)
       expect(inside).to be_saw("secret_key")
+    end
+
+    it "goes by the model a tier leads to, not by the tier's name" do
+      policy!(first: "inside", ladder: %w[inside])
+      allow(Enliterator).to receive(:llm).with(tier: "inside").and_return(outside)
+      open.tend!(facet: "summary", embedder: null)
+      expect(outside).to be_saw("open_key")
+      expect(outside).not_to be_saw("secret_key")
+      expect(outside).not_to be_saw(WORD)
+    end
+  end
+
+  describe "what the log says" do
+    let(:logged) { [] }
+
+    before do
+      allow(Enliterator).to receive(:logger).and_return(double("logger").tap { |l|
+        %i[info warn error debug].each { |m| allow(l).to receive(m) { |text = nil| logged << text.to_s } }
+      })
+      Enliterator.configuration.read_time_warrant = true
+      suggest!(secret, "secret_key")
+    end
+
+    it "counts what was left out for an outside model, and names nothing" do
+      open.tend!(facet: "summary", embedder: null)
+      expect(logged.grep(/in_house_left_out.*neighbours=1/).size).to eq(1)
+      expect(logged.grep(/in_house_left_out.*candidates=1/).size).to eq(1)
+      expect(logged.join).not_to match(/#{WORD}|secret_key/)
+      expect(logged.grep(/in_house_left_out/).join).not_to include(secret.id.to_s)
+    end
+
+    it "says nothing when nothing was left out" do
+      policy!(first: "inside", ladder: %w[inside])
+      open.tend!(facet: "summary", embedder: null)
+      expect(logged.grep(/in_house_left_out/)).to be_empty
     end
   end
 
@@ -475,6 +544,17 @@ RSpec.describe "in-house only records" do
       Enliterator::Conversation.new(llm: inside, embedder: null).reply(question: "?")
       expect(inside).to be_saw(WORD)
     end
+
+    it "a cycle warns and goes on without the considerer" do
+      Enliterator.configuration.considerer_tier = "outside"
+      suggest!(secret, "secret_key")
+      suggest!(open, "open_key").update!(context: Enliterator::Context.create!(key: "c", name: "C"))
+      row = Enliterator::Heartbeat.beat!(budget: 100_000)
+      expect(row.reload).to have_attributes(error: nil)
+      expect(row.finished_at).to be_present
+      expect(row.warnings.grep(/considerer: refused.*enliterator_on_prem_only/).size).to eq(1)
+      expect(outside).not_to be_saw("secret_key")
+    end
   end
 
   it "no model carries the mark: no scope is opened and nothing is asked" do
@@ -482,6 +562,11 @@ RSpec.describe "in-house only records" do
     expect(Enliterator::MemberScope).not_to receive(:with)
     Enliterator::Conversation.new(llm: outside, embedder: null).reply(question: "?")
     expect(outside).to be_saw(WORD)
+    Enliterator.configuration.read_time_warrant = true
+    suggest!(open, "open_key")
+    expect(Enliterator::Vocabulary).to receive(:candidates_for).once.and_call_original
+    open.tend!(facet: "summary", embedder: null)
+    expect(outside).to be_saw("open_key")
     Widget.define_method(:enliterator_on_prem_only?) { false }   # for the shared clean-up
   end
 

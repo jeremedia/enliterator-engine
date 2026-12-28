@@ -710,10 +710,20 @@ Their text, and what was learned from it, then reaches no model outside `on_prem
 | `POST /mcp` | they don't exist: the engine can't know which model is asking |
 | Bake-off, first impression, trajectory judge | left out, or refused |
 
+**Each name in `on_prem_tiers` has to stay in-house at the gateway too.** The engine sees only the
+name: give such an alias no fallback to an outside model in LiteLLM. An embedder counts by its
+`model_id`, so its name has to be in the list as well. Without a gateway every tier leads to
+`llm_adapter`, and then that adapter's own `model_id` has to be in the list.
+
+A record that is marked later can still show in the collection's portrait (chat, `/mcp`) for up to
+five minutes, until the cached portrait is made again. What models outside have read before the
+mark was set can't be taken back.
+
 Chat, the considerer and `/mcp` read the whole collection, so they need the scope as well as the
-method and refuse without it. Tools that don't honor an audience scope don't run there either. An adapter of
+method and refuse without it (a heartbeat skips the considerer then, with a warning). Tools that don't honor an audience scope don't run there either. An adapter of
 your own can answer `on_prem?` itself. Not covered: embeddings the host makes itself, tools the host
-adds, and what an in-house model wrote about *another* record after reading a marked one.
+adds, a portrait the host hands to `Conversation.new(synopsis:)`, and what an in-house model wrote about
+*another* record after reading a marked one.
 
 **Back-compat.** Injecting `llm:` into the Visitor (the v0.1 path) bypasses
 staffing entirely: one visit, direct write, claims `draft`. When `staffing` is
