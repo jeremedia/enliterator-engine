@@ -154,6 +154,8 @@ RSpec.describe Enliterator::PassageFinder do
       "/ ⁄ - –"         => [ "----", "----",   "-++-", "-+-+" ],
       "—"               => [ "----", "----",   "++++", "++++" ],
       ": . ,"           => [ "---+", "---+",   "++++", "-+-+" ],
+      # Refused beside a word too, on purpose: "3 × n" cut to "3" says something else.
+      # A quote refused by mistake costs less than one that changes the meaning.
       "· × ^ ~ ±"       => [ "----", "----",   "----", "----" ]
     }
     cases = signs.flat_map { |row, answers| row.split.map { |sign| [ sign, answers ] } }
