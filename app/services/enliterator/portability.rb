@@ -57,7 +57,7 @@ module Enliterator
     ].freeze
 
     # v0.81: raised when a forced import would discard human audit verdicts
-    # filed on the target. Audits ride the claims they judge (ids preserved
+    # filed on the target, or rulings a person made there without one. Audits ride the claims they judge (ids preserved
     # from the source), so a target's own human verdicts cannot survive a
     # replace — merging them is a different operation the engine does not
     # offer. Refusing by count, with an explicit override, keeps the loss a
@@ -244,15 +244,21 @@ module Enliterator
               else
                 0
               end
-      if human.positive? && !discard_audits
+      # A person also rules without a verdict: from a console, through the charter, in a
+      # host's import. A correction from the review page counts once, as its verdict.
+      rulings = counts.key?("enliterator_claims") ? Enliterator::CurationTransfer.unaudited_rulings : Enliterator::Claim.none
+      rulings = rulings.where("enliterator_claims.created_at > ?", since) if since
+      at_risk = { "human audit verdict(s)" => human, "ruling(s) of a person without a verdict" => rulings.count }
+                  .filter_map { |what, n| "#{n} #{what}" if n.positive? }.join(" and ")
+      if at_risk.present? && !discard_audits
         raise TargetCurationAtRisk,
-              "target holds #{human} human audit verdict(s)#{since ? " filed since its last import (#{since.to_date.iso8601})" : ''} " \
+              "target holds #{at_risk}#{since ? " filed since its last import (#{since.to_date.iso8601})" : ''} " \
               "that a replace would discard — " \
-              "audits ride the claims they judge, so they cannot be kept across a replace. " \
-              "Export them first if they matter, then pass discard_audits (DISCARD_AUDITS=1) to proceed"
+              "they ride the claims they judge, so they cannot be kept across a replace. " \
+              "Export them first if they matter (rake enliterator:export_curation), then pass discard_audits (DISCARD_AUDITS=1) to proceed"
       end
       log "import: FORCE — truncating #{counts.keys.size} non-empty enliterator table(s)" \
-          "#{human.positive? ? " (discarding #{human} human audit verdict(s), as requested)" : ''}; " \
+          "#{at_risk.present? ? " (discarding #{at_risk}, as requested)" : ''}; " \
           "target-local tables kept: #{(TARGET_LOCAL & engine_tables(conn)).join(', ').presence || 'none'}"
       conn.execute("TRUNCATE #{transferable_tables(conn).join(', ')} RESTART IDENTITY")
     end

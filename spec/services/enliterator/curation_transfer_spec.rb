@@ -113,4 +113,131 @@ RSpec.describe Enliterator::CurationTransfer do
     expect(described_class.import(file, apply: true)[:counts]).to eq("attach" => 1)
     expect(Enliterator::Audit.human.sole.claim_id).to eq(c.id)
   end
+
+  # Rulings a person made without a verdict on the review page.
+  describe "rulings without a verdict" do
+    let(:context) { Enliterator::Context.create!(key: "c", name: "C") }
+
+    def live(key = "finding", context: nil) = w.enliterator_claims.live.where(key: key, context: context).to_a
+
+    # What the authoring host has: the state before the person ruled.
+    def undo!(*rulings)
+      Enliterator::Claim.where(superseded_by_id: rulings.map(&:id)).update_all(superseded_by_id: nil, status: "draft")
+      Enliterator::Claim.where(id: rulings.map(&:id)).delete_all
+    end
+
+    def outcomes(apply: true) = described_class.import(file, apply: apply)[:counts]
+
+    it "carries a correction home, with the person's name" do
+      c = claim!(w, key: "finding", value: "wrong")
+      ruling = w.correct_claim!(c, value: "right", note: "J")
+      expect(described_class.export(file)).to eq(1)
+      undo!(ruling)
+
+      expect(outcomes(apply: false)).to eq("rule" => 1)
+      expect(live).to eq([ c ])
+      expect(outcomes).to eq("rule" => 1)
+      expect(live.sole).to have_attributes(value: "right", locked: true, status: "verified", attributed_to: "human:J")
+      expect(c.reload.superseded_by_id).to eq(live.sole.id)
+      expect(outcomes).to eq("already_present" => 1)
+    end
+
+    it "carries a ruling that there is no value, and one made where nothing stood" do
+      c = claim!(w, key: "finding", value: "wrong")
+      blank = w.adjudicate_absent!(c, key: "finding")
+      told  = w.assert_claim!(key: "origin", value: { "place" => "x" }, attributed_to: "human:K", context: context)
+      expect(described_class.export(file)).to eq(2)
+      undo!(blank, told)
+
+      expect(outcomes).to eq("rule" => 2)
+      expect(live.sole).to have_attributes(value: "", locked: true, attributed_to: "human")
+      expect(live("origin", context: context).sole).to have_attributes(value: { "place" => "x" }, attributed_to: "human:K")
+    end
+
+    it "carries the last of several rulings, over what the first one replaced" do
+      c = claim!(w, key: "finding", value: "wrong")
+      first  = w.correct_claim!(c, value: "better")
+      second = w.correct_claim!(first, value: "best")
+      described_class.export(file)
+      undo!(second)
+      undo!(first)
+      expect(outcomes).to eq("rule" => 1)
+      expect(live.map(&:value)).to eq([ "best" ])
+    end
+
+    it "carries one that followed a correction from the review page" do
+      c = claim!(w, key: "finding", value: "wrong")
+      first = w.correct_claim!(c, value: "better")
+      human!(c, "contradicted", corrected: first)
+      second = w.correct_claim!(first, value: "best")
+      expect(described_class.export(file)).to eq(2)
+      Enliterator::Audit.human.delete_all
+      undo!(second)
+      undo!(first)
+      expect(outcomes).to eq("attach_correction" => 1, "rule" => 1)
+      expect(live.map(&:value)).to eq([ "best" ])
+    end
+
+    it "holds one when something else stands here by now, and writes nothing" do
+      { "another reading" => -> { claim!(w, key: "finding", value: "read again") },
+        "another person"  => -> { w.assert_claim!(key: "finding", value: "K's", attributed_to: "human:K") } }.each_value do |now|
+        w.enliterator_claims.update_all(status: "superseded")
+        c = claim!(w, key: "finding", value: "wrong")
+        ruling = w.correct_claim!(c, value: "right", note: "J")
+        described_class.export(file)
+        undo!(ruling)
+        c.reload.update!(status: "superseded")
+        standing = now.call
+
+        out = described_class.import(file, apply: true)
+        expect(out[:counts]).to eq("ruling_held" => 1)
+        expect(out[:rows].sole[:held_correction]).to include("kind" => "correct", "value" => "right", "attributed_to" => "human:J")
+        expect(live).to eq([ standing ])
+      end
+    end
+
+    it "holds one made where nothing stood, if something stands here by now" do
+      ruling = w.assert_claim!(key: "finding", value: "right", attributed_to: "human")
+      described_class.export(file)
+      undo!(ruling)
+      standing = claim!(w, key: "finding", value: "read since")
+      expect(outcomes).to eq("ruling_held" => 1)
+      expect(live).to eq([ standing ])
+    end
+
+    it "holds one whose claim is gone here, and reports one whose record or context is" do
+      c = claim!(w, key: "finding", value: "wrong")
+      ruling = w.correct_claim!(c, value: "right")
+      told   = w.assert_claim!(key: "origin", value: "x", attributed_to: "human", context: context)
+      gone   = Widget.create!(title: "gone", body: "b")
+      gone.assert_claim!(key: "origin", value: "x", attributed_to: "human")
+      described_class.export(file)
+      undo!(ruling, told)
+      c.reload.update!(status: "superseded")
+      gone.destroy!
+      context.destroy!
+      expect(outcomes).to eq("ruling_held" => 1, "unmatched" => 2)
+      expect(w.enliterator_claims.live).to be_empty
+    end
+
+    it "leaves out a host's facts and rulings that no longer stand" do
+      w.assert_claim!(key: "a", value: "x")
+      w.assert_claim!(key: "b", value: "x", attributed_to: "human").update!(status: "superseded")
+      expect(described_class.export(file)).to eq(0)
+    end
+
+    it "marks a file with rulings, so that an older engine refuses it and doesn't drop them" do
+      human!(claim!(w, key: "finding", value: "x"), "supported")
+      described_class.export(file)
+      plain = JSON.parse(File.read(file))
+      expect(plain["format"]).to eq("enliterator-curation/1")
+      expect(plain).not_to have_key("rulings")
+
+      w.assert_claim!(key: "b", value: "x", attributed_to: "human")
+      described_class.export(file)
+      expect(JSON.parse(File.read(file))["format"]).to eq("enliterator-curation/2")
+      File.write(file, { format: "enliterator-curation/3", audits: [] }.to_json)
+      expect { described_class.import(file) }.to raise_error(ArgumentError, /curation/)
+    end
+  end
 end

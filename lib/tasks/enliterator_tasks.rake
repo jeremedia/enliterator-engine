@@ -335,11 +335,11 @@ namespace :enliterator do
   # v0.89: carry human curation filed on an import TARGET back to the
   # authoring host (CurationTransfer). Export on the target; import on the
   # authoring host — a dry run (the plan) unless APPLY=1.
-  desc "Export this host's human audit verdicts (and their corrections). FILE="
+  desc "Export this host's human audit verdicts, their corrections, and people's other rulings. FILE="
   task export_curation: :environment do
     file = ENV.fetch("FILE") { abort "[enliterator:export_curation] FILE= is required" }
     n = Enliterator::CurationTransfer.export(file)
-    puts "[enliterator:export_curation] #{n} human verdict(s) → #{file}"
+    puts "[enliterator:export_curation] #{n} human verdict(s) and ruling(s) → #{file}"
   end
 
   desc "Re-attach exported human curation here. FILE= [APPLY=1] (dry run by default)"
@@ -350,7 +350,7 @@ namespace :enliterator do
     puts "[enliterator:import_curation] #{apply ? 'APPLIED' : 'DRY RUN (APPLY=1 to write)'}: " \
          "#{out[:counts].map { |k, v| "#{k}=#{v}" }.join(' ')}"
     out[:rows].reject { |r| %w[attach already_present].include?(r[:outcome]) }.each do |r|
-      puts "  #{r[:outcome].ljust(18)} prod audit ##{r[:prod_audit_id]} claim ##{r[:prod_claim_id]} " \
+      puts "  #{r[:outcome].ljust(18)} #{r[:prod_audit_id] ? "prod audit ##{r[:prod_audit_id]}" : 'prod ruling'} claim ##{r[:prod_claim_id]} " \
            "#{r[:record]} #{r[:key]} → #{r[:verdict]}#{r[:held_correction] ? " (correction: #{r[:held_correction]['kind']})" : ''}"
     end
   end
@@ -561,7 +561,7 @@ namespace :enliterator do
   #   MEASURES=1 bin/rails enliterator:export        # include the condition register
   #   bin/rails enliterator:import FILE=tmp/enliteration.tar
   #   FORCE=1 bin/rails enliterator:import ...       # truncate + replace a non-empty target
-  #   FORCE=1 DISCARD_AUDITS=1 ...                   # ...even when the target holds human audits
+  #   FORCE=1 DISCARD_AUDITS=1 ...                   # ...even when the target holds people's verdicts or rulings
   # v0.81: the Reference Desk's history (chat_*) is target-local — never exported,
   # never truncated, never loaded.
   desc "Export the enliteration to one archive. FILE= MEASURES=1"

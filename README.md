@@ -590,17 +590,22 @@ it must describe the *target's* files; run `enliterator:survey` there.
 Desk history stays home too (v0.81): chat conversations, turns and persona
 versions are the target's own records — never exported, truncated or loaded.
 A target holding human audit verdicts refuses even a forced replace unless
-`DISCARD_AUDITS=1` (they point at claim ids the import replaces).
+`DISCARD_AUDITS=1` (they point at claim ids the import replaces). So does one holding
+rulings a person made without a verdict: on a console, through the charter, or with
+`attributed_to: "human:<name>"`.
 One deployment curates (v0.89): on an import target set `config.curation_writes = false` (and
 optionally `config.curation_home = "<where curation happens>"`) — review verdicts, vocabulary and
 suggestion decisions and the MCP `propose_term` / `flag_claim` tools refuse there, and the UI says so.
 Curation already filed on a target goes home with `rake enliterator:export_curation FILE=` (target) →
 `rake enliterator:import_curation FILE= [APPLY=1]` (authoring host; dry run by default): verdicts
 re-attach to the same claims, corrections re-mint where the claim is still live, the rest is reported.
+People's rulings without a verdict travel in the same file and are made again where what they replaced
+still stands. A file with such rulings needs an engine that knows them on the authoring host too; an older
+one refuses it.
 Since v0.90 the data decides when `curation_writes` is unset: every import records a lineage event
 (the archive's `exported_from`, `config.deployment_label`), and a database whose latest event is an
 import refuses curation until `rake enliterator:declare_authority NOTE=` makes it the authority. The
-import guard counts only human verdicts filed since the last import. `rake enliterator:lineage` shows
+import guard counts only human verdicts and rulings made since the last import. `rake enliterator:lineage` shows
 where this database's enliteration came from. Hosts importing table by table call
 `Enliterator::Portability.record_import!(manifest)` after the last table.
 Deploying a host app for the first time? The checklist: push/bundle the engine

@@ -22,8 +22,16 @@ module Enliterator
   # true of that claim) and the correction is REPORTED for a human decision —
   # never replayed onto a successor it never saw. Nothing is guessed: every
   # row lands in exactly one outcome bucket.
+  #
+  # A person also rules without a verdict: with correct_claim! or adjudicate_absent! on a
+  # console, through the charter, or in a host's import. Such rulings travel in the same
+  # file. One is made again only where what it replaced still stands, or where nothing
+  # stood and nothing does; otherwise it is reported and held.
   module CurationTransfer
     FORMAT = "enliterator-curation/1"
+    # With rulings in it. An engine that knows only /1 refuses the file; it would not
+    # have mentioned them.
+    FORMAT_WITH_RULINGS = "enliterator-curation/2"
 
     module_function
 
@@ -36,9 +44,19 @@ module Enliterator
           "correction" => correction_of(a)
         }
       end
-      payload = { "format" => FORMAT, "exported_at" => Time.current.utc.iso8601, "audits" => audits }
+      rulings = unaudited_rulings.includes(:context).order(:created_at, :id).map { |c| ruling_row(c) }
+      payload = { "format" => rulings.any? ? FORMAT_WITH_RULINGS : FORMAT,
+                  "exported_at" => Time.current.utc.iso8601, "audits" => audits }
+      payload["rulings"] = rulings if rulings.any?
       File.write(path, JSON.pretty_generate(payload))
-      audits.size
+      audits.size + rulings.size
+    end
+
+    # Rulings that stand and that no verdict accounts for.
+    def unaudited_rulings
+      Enliterator::Claim.rulings.where.not(
+        id: Enliterator::Audit.human.where.not(corrected_claim_id: nil).select(:corrected_claim_id)
+      )
     end
 
     # Returns { counts:, rows: } — rows carry one outcome each:
@@ -48,13 +66,18 @@ module Enliterator
     #                     the correction needs a human decision (reported)
     #   already_present   an identical human verdict is already here
     #   unmatched         no claim here matches — reported, nothing written
+    # and for a ruling without a verdict: already_present, unmatched, or
+    #   rule              the ruling is made here
+    #   ruling_held       something else stands here by now, or nothing does any more,
+    #                     so it needs a human decision (reported)
     def import(path, apply: false)
       payload = JSON.parse(File.read(path))
-      raise ArgumentError, "not an #{FORMAT} file" unless payload["format"] == FORMAT
+      raise ArgumentError, "not an #{FORMAT} file" unless [ FORMAT, FORMAT_WITH_RULINGS ].include?(payload["format"])
 
       rows = []
       Enliterator::Audit.transaction do
         payload["audits"].each { |a| rows << plan_and_apply(a, apply: apply) }
+        Array(payload["rulings"]).each { |r| rows << plan_and_rule(r, apply: apply) }
         raise ActiveRecord::Rollback unless apply
       end
       { counts: rows.map { |r| r[:outcome] }.tally, rows: rows }
@@ -69,6 +92,59 @@ module Enliterator
         "key" => claim.key, "value_digest" => value_digest(claim.value),
         "context_key" => claim.context&.key }
     end
+
+    def ruling_row(claim)
+      { "claim_id" => claim.id, "claim" => fingerprint(claim), "replaced" => replaced_digests(claim),
+        "ruling" => { "kind" => Enliterator::Claim.blank_value?(claim.value) ? "retract" : "correct",
+                      "value" => claim.value, "attributed_to" => claim.attributed_to } }
+    end
+
+    # The values that stood before it, back to the first: a later ruling also covers what
+    # an earlier one replaced.
+    def replaced_digests(claim)
+      found, ids = [], [ claim.id ]
+      while (before = Enliterator::Claim.where(superseded_by_id: ids).to_a).any?
+        found.concat(before.map { |c| value_digest(c.value) })
+        ids = before.map(&:id)
+      end
+      found.uniq
+    end
+
+    def plan_and_rule(r, apply:)
+      fp, ruling = r["claim"], r["ruling"]
+      row = { prod_claim_id: r["claim_id"], key: fp["key"], verdict: ruling["kind"],
+              record: "#{fp['tendable_type']}/#{fp['tendable_id']}" }
+      klass   = fp["tendable_type"].safe_constantize
+      record  = klass && klass.find_by(klass.primary_key => fp["tendable_id"])
+      context = fp["context_key"] && Enliterator::Context.find_by(key: fp["context_key"])
+      return row.merge(outcome: "unmatched") if record.nil? || (fp["context_key"] && context.nil?)
+
+      standing = record.enliterator_claims.live.where(key: fp["key"], context_id: context&.id).order(id: :desc).to_a
+      if standing.any? { |c| c.human_authored? && value_digest(c.value) == fp["value_digest"] }
+        return row.merge(outcome: "already_present")
+      end
+
+      wrong = standing.find { |c| r["replaced"].include?(value_digest(c.value)) }
+      if wrong.nil? && (standing.any? || r["replaced"].any?)
+        return row.merge(outcome: "ruling_held", held_correction: ruling)
+      end
+
+      rule!(record, fp["key"], context, wrong, ruling) if apply
+      row.merge(outcome: "rule", claim_id: wrong&.id)
+    end
+
+    def rule!(record, key, context, wrong, ruling)
+      note = person_note(ruling)
+      if ruling["kind"] == "retract" && !wrong&.locked
+        record.adjudicate_absent!(wrong, key: key, context: context, note: note)
+      elsif wrong
+        record.correct_claim!(wrong, value: ruling["value"], note: note)
+      else
+        record.assert_claim!(key: key, value: ruling["value"], context: context, attributed_to: ruling["attributed_to"])
+      end
+    end
+
+    def person_note(corr) = corr["attributed_to"].to_s.delete_prefix("human").delete_prefix(":").presence
 
     def value_digest(value) = Digest::MD5.hexdigest(JSON.generate(value))
 
@@ -128,7 +204,7 @@ module Enliterator
     end
 
     def replay_correction(claim, corr)
-      note = corr["attributed_to"].to_s.delete_prefix("human").delete_prefix(":").presence
+      note = person_note(corr)
       if corr["kind"] == "retract"
         claim.tendable.adjudicate_absent!(claim, key: claim.key, context: claim.context, note: note)
       else

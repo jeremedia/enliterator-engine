@@ -15,6 +15,8 @@ module Enliterator
     # standing behind the claim (curator seed / correction). Only minted when
     # config.audit_warrant is on; the `live` scope includes it (not "superseded").
     STATUSES = %w[draft asserted verified superseded].freeze
+    # Claim.person?, in SQL.
+    A_PERSON = "(attributed_to = 'human' OR attributed_to LIKE 'human:%')"
     REVIEW_STATES = %w[pending approved rejected].freeze
 
     # v0.18: raised when an action assumes a live claim that has since been
@@ -49,7 +51,9 @@ module Enliterator
     # engine-derived (visit-stamped) plus curator corrections (human:*).
     # Excludes the condition reconciler's locked source_status flags and host
     # assert_claim! seeds: flags and catalog facts are not tended understanding.
-    scope :understanding, -> { where("visit_id IS NOT NULL OR attributed_to = 'human' OR attributed_to LIKE 'human:%'") }
+    scope :understanding, -> { where("visit_id IS NOT NULL OR #{A_PERSON}") }
+    # What people have ruled and what stands: human_authored?, in SQL.
+    scope :rulings, -> { live.where(locked: true).where(A_PERSON) }
     # v0.75 (extracted): the examinable population — live, engine-derived
     # (visit-bearing), unlocked. THE one definition; the audit sampler and the
     # census both compose from it (they had drifted into near-duplicates).
@@ -102,7 +106,7 @@ module Enliterator
     end
 
     # Is this name a person's? "human" or "human:<name>", nothing else: a host called
-    # "humanities-import" is a host. The scope `understanding` says the same in SQL.
+    # "humanities-import" is a host. A_PERSON says the same in SQL.
     def self.person?(name)
       name = name.to_s
       name == "human" || name.start_with?("human:")
