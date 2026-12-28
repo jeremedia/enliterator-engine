@@ -72,6 +72,16 @@ module Enliterator
         end
       end
 
+      # What keeps every model from reading this record, or nil. Asks what #call asks
+      # before its first visit, and calls no model. A reading refused there leaves no
+      # visit, so whoever picks records has to ask beforehand.
+      def refusal
+        climb_for_record(Enliterator.staffing) unless @injected_llm
+        nil
+      rescue StandardError => e
+        e
+      end
+
       # ---- BACK-COMPAT (v0.1): single visit, direct write -------------------
 
       # Exactly the v0.1 lifecycle. One visit at the injected adapter, reconcile
@@ -136,9 +146,9 @@ module Enliterator
       # ---- STAFFING (v0.2): tier routing + bounded escalation --------------
 
       def call_with_staffing
-        policy  = Enliterator.staffing
-        allowed = policy.allowed_tiers(tendable, facet, path: @path_keys)
-        allowed = clamp_to_context_caps(policy, allowed)
+        policy = Enliterator.staffing
+        allowed, start_tier, climb = climb_for_record(policy)
+        log_event(:context_cap, **@context_cap_event) if @context_cap_event
 
         # v0.3 output contract for this facet (the controlled vocabulary), or
         # nil when the facet is unconstrained (declared via #assign / not at all).
@@ -192,19 +202,6 @@ module Enliterator
         # an obligation is the worse failure.
         scope_notes = Enliterator::Vocabulary.scope_notes_for(facet, context: context)
         scope_notes = scope_notes_minus_required(scope_notes, required)
-
-        # No tier may legally run this record (e.g. on-prem-only with no on-prem
-        # ladder). Record a failed visit and surface the misconfiguration.
-        if allowed.empty?
-          raise Enliterator::ConfigurationError,
-                "No staffing tier may run #{tendable.class.name}/#{tendable.id} " \
-                "on facet #{facet.inspect} (allowed ladder is empty after constraints)."
-        end
-
-        start_tier = clamp_start_tier(policy.tier_for(facet, path: @path_keys), allowed)
-        # The remaining climb available to this record, in ladder order.
-        climb      = ladder_climb(start_tier, allowed)
-        check_in_house_climb!(climb.first(policy.max_promotions + 1))
 
         prior_visit   = nil          # the junior visit we escalated from (provenance)
         proposed      = nil          # the junior's proposed claims handed up for review
@@ -459,6 +456,23 @@ module Enliterator
       # One model per tier for the whole climb: the one that was asked about is the
       # one that is called.
       def adapter_for(tier) = (@adapters ||= {})[tier.to_s] ||= Enliterator.llm(tier: tier)
+
+      # Which tiers may read this record, where the climb starts, and the climb in ladder
+      # order. Raises where none may. Records nothing: no visit exists yet.
+      def climb_for_record(policy)
+        allowed = clamp_to_context_caps(policy, policy.allowed_tiers(tendable, facet, path: @path_keys))
+        # E.g. an in-house only record and no in-house tier.
+        if allowed.empty?
+          raise Enliterator::NoReader,
+                "No staffing tier may run #{tendable.class.name}/#{tendable.id} " \
+                "on facet #{facet.inspect} (allowed ladder is empty after constraints)."
+        end
+
+        start_tier = clamp_start_tier(policy.tier_for(facet, path: @path_keys), allowed)
+        climb      = ladder_climb(start_tier, allowed)
+        check_in_house_climb!(climb.first(policy.max_promotions + 1))
+        [ allowed, start_tier, climb ]
+      end
 
       # An in-house only record is refused before the first model is paid when a model
       # this climb can reach may not see it. Each visit still asks its own model too.
@@ -1166,15 +1180,14 @@ module Enliterator
               "est_tokens" => policy.estimated_tokens(text),
               "caps"       => skipped.to_h { |t| [ t, policy.context_cap_for(t) ] }
             }
-            log_event(:context_cap, skipped: skipped.join(","),
-                                    est_tokens: @context_cap_note["est_tokens"],
-                                    started_at_tier: fitting.first)
+            @context_cap_event = { skipped: skipped.join(","), est_tokens: @context_cap_note["est_tokens"],
+                                   started_at_tier: fitting.first }
           end
           return fitting
         end
 
         largest = allowed.filter_map { |t| policy.context_cap_for(t) }.max
-        raise Enliterator::ConfigurationError,
+        raise Enliterator::NoReader,
               "No staffing tier can hold #{tendable.class.name}/#{tendable.id} on facet " \
               "#{facet.inspect}: the input is ~#{policy.estimated_tokens(text)} tokens and the " \
               "largest cap in its ladder admits #{largest}. Raise the cap, add a larger tier to " \

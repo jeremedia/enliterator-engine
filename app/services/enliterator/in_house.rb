@@ -48,7 +48,8 @@ module Enliterator
 
     def check!(record, adapter, tier: nil)
       return if permits?(record, adapter)
-      model = adapter.respond_to?(:model_id) ? "the model #{adapter.model_id.to_s.inspect}" : "the model"
+      name  = adapter.model_id.to_s if adapter.respond_to?(:model_id)
+      model = name.present? ? "the model #{name.inspect}" : "the model"
       raise Refused, refusal(record, tier ? "#{model} at tier #{tier.to_s.inspect}" : model)
     end
 

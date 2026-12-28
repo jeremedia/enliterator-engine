@@ -435,7 +435,7 @@ end
 | `embedder_adapter` | `nil` → `Embedder::Null` | turns text into vectors for neighbor search |
 | `default_embedding_dimensions` | `1536` | width of the `vector` column / HNSW index |
 | `tending_facets` | `[:summary]` | named tending lanes the scheduled walk iterates |
-| `tend_batch_size` | `50` | per model/facet cap on records enqueued per run (no silent truncation — a cap hit is logged). Records never tried come first, then the longest untried; one that failed less than 20 hours ago is held back, and the log says how many |
+| `tend_batch_size` | `50` | per model/facet cap on records enqueued per run (no silent truncation — a cap hit is logged). The records that have waited longest come first: since their last try, or since they were made. One that failed less than 20 hours ago is held back; one that no model may read because of a setting is passed over. The log says how many, and why |
 | `stale_after` | `90.days` | staleness threshold for the scheduled walk |
 | `queue_name` | `:enliterator` | queue `TendingVisitJob` enqueues onto |
 | `error_detail` | `nil` (auto) | actionable detail in chat error cards: `nil` = on in dev only, `true`/`false` to force. Detail (exception, where, fix-hint) **never reaches production** unless forced; the gate is server-resolved (no request param enables it) |

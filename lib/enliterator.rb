@@ -21,6 +21,12 @@ module Enliterator
   # Raised when an adapter is invoked but the host has not configured/bundled it.
   class ConfigurationError < StandardError; end
 
+  # No model the staffing allows may read this record on this facet. Its message holds
+  # a class, an id, a facet and sizes, nothing of the record's content.
+  class NoReader < ConfigurationError
+    def for_log = message
+  end
+
   class Configuration
     # Adapters (see app/services/enliterator/adapters). When nil, the corresponding
     # Null adapter is used — safe for tests, inert in production (raises on real calls).

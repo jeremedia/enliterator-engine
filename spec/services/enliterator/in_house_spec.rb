@@ -113,6 +113,11 @@ RSpec.describe "in-house only records" do
       expect(Enliterator::InHouse.allows?(Object.new)).to be(false)
     end
 
+    it "a model without a name isn't named in the refusal" do
+      expect { Enliterator::InHouse.check!(secret, RecordingModel.new(""), tier: "second") }
+        .to raise_error(Enliterator::InHouse::Refused, /and the model at tier "second" is not known/)
+    end
+
     it "a section whose record is gone counts as marked, where any model carries the mark" do
       part = Enliterator::Part.create!(record: open, ordinal: 0, heading: "H", text: "t",
                                        content_digest: "d", char_start: 0, char_end: 1)
