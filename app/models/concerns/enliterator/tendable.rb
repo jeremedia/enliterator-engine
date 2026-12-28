@@ -87,7 +87,7 @@ module Enliterator
     end
 
     def last_tended_at(facet: nil, context: nil)
-      scope = enliterator_visits.where(status: "succeeded")
+      scope = enliterator_visits.completed
       scope = scope.where(facet: facet) if facet
       scope = scope.where(context_id: context&.id) if context
       scope.maximum(:finished_at)

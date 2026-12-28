@@ -55,7 +55,7 @@ module Enliterator
         register(:completeness) do |tendable|
           has_claim     = tendable.enliterator_claims.live.exists?
           has_embedding = tendable.enliterator_embeddings.where(kind: "primary").exists?
-          has_visit     = tendable.enliterator_visits.where(status: "succeeded").exists?
+          has_visit     = tendable.enliterator_visits.completed.exists?
 
           checks = {
             "has_live_claim"      => has_claim,

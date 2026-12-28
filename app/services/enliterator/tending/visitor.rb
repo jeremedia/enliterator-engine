@@ -204,6 +204,7 @@ module Enliterator
         start_tier = clamp_start_tier(policy.tier_for(facet, path: @path_keys), allowed)
         # The remaining climb available to this record, in ladder order.
         climb      = ladder_climb(start_tier, allowed)
+        check_in_house_climb!(climb.first(policy.max_promotions + 1))
 
         prior_visit   = nil          # the junior visit we escalated from (provenance)
         proposed      = nil          # the junior's proposed claims handed up for review
@@ -458,6 +459,18 @@ module Enliterator
       # One model per tier for the whole climb: the one that was asked about is the
       # one that is called.
       def adapter_for(tier) = (@adapters ||= {})[tier.to_s] ||= Enliterator.llm(tier: tier)
+
+      # An in-house only record is refused before the first model is paid when a model
+      # this climb can reach may not see it. Each visit still asks its own model too.
+      def check_in_house_climb!(tiers)
+        return unless Enliterator::InHouse.only?(tendable)
+
+        tiers.each do |tier|
+          adapter = adapter_for(tier)
+          refuse_null!(adapter, tier)
+          Enliterator::InHouse.check!(tendable, adapter)
+        end
+      end
 
       # The candidate vocabulary is resolved once for the whole climb, so one model
       # outside is enough to leave out what in-house only records proposed. The models

@@ -26,6 +26,11 @@ module Enliterator
     # Junior visits superseded by escalation are recorded with applied: false.
     scope :applied, -> { where(applied: true) }
 
+    # Visits that were a reading of the record. `succeeded` alone doesn't say that: if
+    # the model a junior handed over to then fails, the junior's visit stands as
+    # succeeded and nothing was taken from it. Whoever asks "was this read?" asks here.
+    scope :completed, -> { applied.where(status: "succeeded") }
+
     # v0.25: the HOST tendable types in the visit log — the "Registry ∪ visit
     # log" authority rule's log side, in ONE place. Engine-internal tendables
     # (Enliterator::Part) are excluded by name: parts are tended and their

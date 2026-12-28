@@ -131,9 +131,9 @@ module Enliterator
 
       {
         records:      (parents.map { |t, i| [ t, i.to_s ] } | synthesized.map { |t, i| [ t, i.to_s ] }).size,
-        parts_read:   part_rows.select { |r| r[:status] == "succeeded" }.map { |r| r[:tendable_id] }.uniq.size,
+        parts_read:   part_rows.select { |r| r[:completed] }.map { |r| r[:tendable_id] }.uniq.size,
         parts_failed: part_rows.select { |r| r[:status] == "failed" }.map { |r| r[:tendable_id] }.uniq.size,
-        syntheses:    record_rows.select { |r| r[:status] == "succeeded" }
+        syntheses:    record_rows.select { |r| r[:completed] }
                                  .map { |r| [ r[:tendable_type], r[:tendable_id], r[:facet] ] }.uniq.size,
         tokens:       deep.sum { |r| r[:tokens] }
       }
@@ -171,10 +171,11 @@ module Enliterator
     # busiest in the engine; read it once.
     def visit_rows(start)
       Enliterator::Visit.where("created_at > ?", start)
-                        .pluck(:facet, :status, :tier, :reason, :tendable_type, :tendable_id, :tokens)
-                        .map do |facet, status, tier, reason, ttype, tid, tokens|
+                        .pluck(:facet, :status, :tier, :reason, :tendable_type, :tendable_id, :tokens, :applied)
+                        .map do |facet, status, tier, reason, ttype, tid, tokens, applied|
         { facet: facet, status: status, tier: tier, reason: reason,
           tendable_type: ttype, tendable_id: tid,
+          completed: status == "succeeded" && applied,   # as Visit.completed
           tokens: tokens.is_a?(Hash) ? tokens["total"].to_i : 0 }
       end
     end

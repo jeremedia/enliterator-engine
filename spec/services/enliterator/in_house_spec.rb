@@ -187,6 +187,50 @@ RSpec.describe "in-house only records" do
         expect(house).to be_saw(WORD)
       end
 
+      describe "and only the second model of the climb is outside" do
+        def climb!(promotions)
+          Enliterator.configure do |c|
+            c.staffing = Enliterator::Staffing::Policy.new do
+              facet :summary, tier: "inside", terms: { summary: "An abstract." }
+              ladder %w[inside second]
+              on_prem_tiers %w[inside second]
+              max_promotions promotions
+            end
+          end
+          allow(Enliterator).to receive(:llm).with(tier: "second").and_return(outside)
+        end
+
+        it "refuses before the first model is paid, and records no visit" do
+          climb!(1)
+          expect { expect { secret.tend!(facet: "summary", embedder: null) }
+            .to raise_error(Enliterator::InHouse::Refused) }.not_to change(Enliterator::Visit, :count)
+          expect(inside.seen + outside.seen).to be_empty
+        end
+
+        it "reads if the climb can't reach that model" do
+          climb!(0)
+          secret.tend!(facet: "summary", embedder: null)
+          expect(inside).to be_saw(WORD)
+          expect(outside.seen).to be_empty
+        end
+
+        it "still says that no model is set up, when that is what's wrong with the second one" do
+          climb!(1)
+          allow(Enliterator).to receive(:llm).with(tier: "second").and_return(Enliterator::Adapters::LLM::Null.new)
+          Enliterator.configuration.allow_null_llm = false
+          expect { secret.tend!(facet: "summary", embedder: null) }
+            .to raise_error(Enliterator::ConfigurationError, /Null LLM adapter for tier "second"/)
+          expect(inside.seen).to be_empty
+        end
+
+        it "asks for no second model in advance for a record that isn't marked" do
+          climb!(1)
+          expect(Enliterator).not_to receive(:llm).with(tier: "second")
+          open.tend!(facet: "summary", embedder: null)
+          expect(inside.seen.size).to eq(1)
+        end
+      end
+
       it "refuses nothing where no record is marked" do
         Widget.define_method(:enliterator_on_prem_only?) { false }
         every_tier_is!(outside)

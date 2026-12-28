@@ -1,8 +1,8 @@
 # Enliterator scheduled tending walk.
 #
 # For every registered tendable model and every configured facet, enqueue a
-# TendingVisitJob for up to `tend_batch_size` records whose newest succeeded
-# visit is older than `stale_after` (or that have never succeeded). Hosts wire
+# TendingVisitJob for up to `tend_batch_size` records whose newest completed
+# reading is older than `stale_after` (or that have none). Hosts wire
 # this to their scheduler (HSDL: sidekiq-cron; others: solid_queue recurring).
 #
 #   bin/rails enliterator:tend
@@ -40,13 +40,15 @@ namespace :enliterator do
       facets.each do |facet|
         facet = facet.to_s
 
-        # Tendable ids that are FRESH for this facet: their newest succeeded
-        # visit finished at or after the cutoff. Everything else (stale or never
-        # succeeded) is a candidate. tendable_id is stored as a string, so cast
-        # the host PK to text for the comparison (works for bigint and uuid PKs).
+        # Tendable ids that are FRESH for this facet: their newest completed
+        # reading finished at or after the cutoff. Everything else (stale, never
+        # read, or broken off at a second model) is a candidate. tendable_id is
+        # stored as a string, so cast the host PK to text for the comparison
+        # (works for bigint and uuid PKs).
         fresh_ids =
           Enliterator::Visit
-            .where(tendable_type: type_name, facet: facet, status: "succeeded")
+            .completed
+            .where(tendable_type: type_name, facet: facet)
             .where("finished_at >= ?", cutoff)
             .distinct
             .pluck(:tendable_id)
