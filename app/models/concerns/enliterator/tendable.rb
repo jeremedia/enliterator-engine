@@ -133,17 +133,18 @@ module Enliterator
 
     # Locked-claim import. Seed structured host metadata as a
     # first-class, governed Claim the LLM never derives — e.g. an authoritative
-    # `published_at` pulled from the source record. Leaves ONE live claim of the
-    # host's for `key`. The same fact again changes nothing. Anything else about it
-    # (value, lock, status, name, tier) makes a new claim and supersedes the one that
-    # stood, a reading's included, so the history keeps both. Does NOT create a Visit
-    # (this is import, not tending). Because reconcile NOOPs locked claims on UPDATE, a
-    # locked claim seeded here survives all subsequent tending untouched.
+    # `published_at` pulled from the source record. The same fact again changes nothing.
+    # Anything else about it (value, lock, status, name, tier) makes a new claim and
+    # supersedes the one that stood, a reading's included, so the history keeps both.
+    # Where old duplicates stand, it replaces the locked one, else the newest; the others
+    # stay. Does NOT create a Visit (this is import, not tending). Because reconcile
+    # NOOPs locked claims on UPDATE, a locked claim seeded here survives all subsequent
+    # tending untouched.
     #
     # A PERSON'S RULING WINS over the host (Claim#human_authored?: a correction, or the
     # ruling that there is no value). It stays, the log says so, and it is what comes
-    # back, with `assertion_refused?` true, so that an import can count these. Only a person's word
-    # (attributed_to: "human…") replaces it.
+    # back, with `assertion_refused?` true, so that an import can count these. Only a
+    # person's word replaces it: attributed_to "human" or "human:<name>".
     # v0.13: context-scoped — `context: nil` asserts at root (NULL, the root
     # rule), exactly where all pre-v0.13 locked claims already live.
     def assert_claim!(key:, value:, locked: true, status: "verified", attributed_to: "host", tier: nil, context: nil)
@@ -158,7 +159,7 @@ module Enliterator
       with_claims_lock do
         standing = standing_claims(key, context)
         ruling   = standing.find(&:human_authored?)
-        if ruling && !attributed_to.to_s.start_with?("human")
+        if ruling && !Enliterator::Claim.person?(attributed_to)
           ruling.assertion_refused = ruling.value != attrs[:value]
           refused_by_ruling("assert_claim!", ruling) if ruling.assertion_refused?
           next ruling

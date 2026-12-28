@@ -19,7 +19,7 @@ module Enliterator
       # v0.48: gateway-ready and the tended-types idiom now have ONE definition,
       # shared with Deployment.profile so the page and the rake can't drift.
       @gateway_ready = Enliterator.gateway_configured?
-      @gateway_address = without_secrets(@config.gateway_base_url)
+      @gateway_address = origin_of(@config.gateway_base_url)
       @conversation_tier_effective = @config.conversation_tier || @policy.ladder.last || "quality"
       @considerer_tier_effective   = @config.considerer_tier   || @policy.ladder.last || "quality"
 
@@ -37,15 +37,11 @@ module Enliterator
 
     private
 
-    # A key belongs in gateway_api_key. If one was put into the address all the same,
-    # as a name, a password or a parameter, the page shows only that something is there.
-    def without_secrets(address)
-      address = address.to_s
-      return address unless address.match?(/[@?#]/)
-
-      uri  = URI.parse(address)
-      port = ":#{uri.port}" if uri.port && uri.port != uri.default_port
-      "#{uri.scheme}://#{'…@' if uri.userinfo}#{uri.host}#{port}#{uri.path}#{'?…' if uri.query || uri.fragment}"
+    # Where the gateway is, and nothing else of the address: a key could have been put
+    # into any other part of it, although it belongs in gateway_api_key.
+    def origin_of(address)
+      uri = URI.parse(address.to_s)
+      uri.is_a?(URI::HTTP) && uri.host.present? ? uri.origin : "(not a valid address)"
     rescue URI::InvalidURIError
       "(not a valid address)"
     end

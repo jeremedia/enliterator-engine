@@ -70,18 +70,18 @@ RSpec.describe "Enliterator settings", type: :request do
       Nokogiri::HTML(response.body).at_xpath("//td[text()='LLM gateway']/following-sibling::td").text.strip.split(/\s/).first
     end
 
-    it "stands there as it is" do
-      expect(shown("https://llm.example.com/v1")).to eq("https://llm.example.com/v1")
+    it "shows where it is" do
+      expect(shown("https://llm.example.com/v1")).to eq("https://llm.example.com")
       expect(shown("http://localhost:4000")).to eq("http://localhost:4000")
-      expect(shown(nil)).not_to include("http")
     end
 
-    it "never shows a name, password, query or fragment that somebody put into it" do
-      expect(shown("https://user:made-up@llm.example.com:8443/v1")).to eq("https://…@llm.example.com:8443/v1")
-      expect(shown("https://llm.example.com/v1?api_key=made-up")).to eq("https://llm.example.com/v1?…")
-      expect(shown("https://llm.example.com/v1#made-up")).to eq("https://llm.example.com/v1?…")
-      expect(shown("https://user:made up@llm example/v1")).to eq("(not")
-      expect(response.body).not_to include("made")
+    it "shows nothing else that somebody put into it" do
+      expect(shown("https://user:made-up@llm.example.com:8443/v1")).to eq("https://llm.example.com:8443")
+      expect(shown("https://llm.example.com/made-up/v1?key=made-up#made-up")).to eq("https://llm.example.com")
+      [ "https://user:made up@llm example/v1", "made-up", "", nil ].each do |broken|
+        expect(shown(broken)).to eq("(not")
+        expect(response.body).not_to include("made")
+      end
     end
   end
 end

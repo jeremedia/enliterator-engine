@@ -444,7 +444,7 @@ end
 | `chat_register` | `nil` | the engine-owned institutional voice beneath every persona (`nil` => the default register) |
 | `chat_persona_editing` | `false` | mount `/desks` — curator-edit each desk's persona, versioned with rollback + reset-to-seed |
 | `chat_editor` | `nil` | callable `(request) => editor` attributing persona versions; auth-agnostic (rescued) |
-| `chat_retention` | `false` | retain conversations as replayable artifacts; mount `/conversations` to browse + label. Whoever may open the engine's chat can replay one with its token (`/chat?replay=<token>`, `/chat/replay/<token>`). The token never expires, and Rails doesn't filter it: treat these addresses as private in your request log |
+| `chat_retention` | `false` | retain conversations as replayable artifacts; mount `/conversations` to browse + label. Whoever may open the engine's chat can replay one with its token (`/chat?replay=<token>`, `/chat/replay/<token>`). The token never expires, and Rails doesn't filter it: treat these addresses as private in your request log. `/conversations` lists all of them for everybody who may open the engine's pages: guard it accordingly |
 | `chat_sources` | `false` | emit a structured `:sources` event after each record-bearing tool call (`{type, id, label}`, host-agnostic — never a URL) so a federated host can resolve catalog links / deliver files; the governed desk stays read-only (it only surfaces) |
 | `name_authority_keys` | `[]` | claim keys whose values are person names (e.g. `advisor`, `authored_by`) put under **name authority control** — variant spellings of one person resolve to a canonical form in Catalog counts + the Atlas. `[]` = off (byte-identical). Populate with `rake enliterator:reconcile_names` |
 
@@ -981,7 +981,14 @@ returns the person's claim, on which `assertion_refused?` is true. **Check that 
 import, and report the number:** the call doesn't raise, so that one corrected record
 doesn't stop the rest. `retract_claim!` doesn't take a ruling back either; it logs that
 and returns nil. If your import has the better fact, a person has to say so,
-on the review page or with `attributed_to: "human:<name>"`.
+on the review page or with `attributed_to: "human:<name>"`. A person is `human` or
+`human:<name>`, nothing else that begins that way. A person's "supported" on somebody
+else's claim is an audit and not a ruling: a different fact from the host still replaces
+that claim.
+
+**A changed fact has a new id,** also when only its lock, status, name or tier changed.
+The audits, a person's "supported" included, stay with the earlier claim. A host that
+stores claim ids has to follow `superseded_by_id`, or look the claim up by its key.
 
 **Back-compat.** Every contract behavior is gated on a contract being present.
 A facet declared with `assign` (or never declared) is unconstrained: open keys,

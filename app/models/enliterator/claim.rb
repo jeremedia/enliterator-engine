@@ -49,7 +49,7 @@ module Enliterator
     # engine-derived (visit-stamped) plus curator corrections (human:*).
     # Excludes the condition reconciler's locked source_status flags and host
     # assert_claim! seeds: flags and catalog facts are not tended understanding.
-    scope :understanding, -> { where("visit_id IS NOT NULL OR attributed_to LIKE 'human%'") }
+    scope :understanding, -> { where("visit_id IS NOT NULL OR attributed_to = 'human' OR attributed_to LIKE 'human:%'") }
     # v0.75 (extracted): the examinable population — live, engine-derived
     # (visit-bearing), unlocked. THE one definition; the audit sampler and the
     # census both compose from it (they had drifted into near-duplicates).
@@ -98,7 +98,14 @@ module Enliterator
     # human-attributed anchor — locked AND attributed to a human. Host seeds
     # (attributed_to "host") are NOT human-authored; their warrant rests on `status`.
     def human_authored?
-      locked && attributed_to.to_s.start_with?("human")
+      locked && self.class.person?(attributed_to)
+    end
+
+    # Is this name a person's? "human" or "human:<name>", nothing else: a host called
+    # "humanities-import" is a host. The scope `understanding` says the same in SQL.
+    def self.person?(name)
+      name = name.to_s
+      name == "human" || name.start_with?("human:")
     end
 
     # Set only on the claim that assert_claim! gives back: true if it wrote nothing,
@@ -256,7 +263,7 @@ module Enliterator
         successors = where(id: succ_ids).index_by(&:id)
         ancestor_claims.each do |anc|
           s = successors[anc.superseded_by_id]
-          next unless s && s.locked && s.attributed_to.to_s.start_with?("human")
+          next unless s&.human_authored?
           poison[anc.id] = [ poison[anc.id], s.created_at ].compact.max
         end
       end

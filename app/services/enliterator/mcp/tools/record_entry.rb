@@ -111,7 +111,7 @@ module Enliterator
             return "examiner_supported" if verdict == "supported"
             return "contradicted"       if verdict == "unsupported" || verdict == "contradicted"
           end
-          return "human_verified" if claim.locked && claim.attributed_to.to_s.start_with?("human")
+          return "human_verified" if claim.human_authored?
           claim.status
         end
 

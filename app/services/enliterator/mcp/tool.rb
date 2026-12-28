@@ -149,7 +149,7 @@ module Enliterator
       def claim_nature(claim)
         if claim.visit_id then "catalog_claim"
         elsif Enliterator::Charter.charter_key?(claim.key) then "charter"
-        elsif claim.attributed_to.to_s.start_with?("human") then "curator_assertion"
+        elsif Enliterator::Claim.person?(claim.attributed_to) then "curator_assertion"
         else "host_assertion"
         end
       end

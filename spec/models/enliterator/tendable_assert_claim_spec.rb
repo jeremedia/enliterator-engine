@@ -195,6 +195,40 @@ RSpec.describe Enliterator::Tendable, "#assert_claim!" do
     end
   end
 
+  # A person is "human" or "human:<name>", and nothing else that begins that way.
+  describe "a host whose name only begins like a person's" do
+    people = [ "human", "human:J", "human:" ]
+    hosts  = [ "humanities-import", "human_resources", "human-services:feed", "humans", "Human", "host:human", "", nil ]
+
+    def claim_by(name, **attrs) = widget.enliterator_claims.create!({ key: "author", value: "x", status: "asserted", locked: true, attributed_to: name }.merge(attrs))
+
+    [ [ people, true ], [ hosts, false ] ].each do |names, person|
+      names.each do |name|
+        it "#{name.inspect} is #{person ? "a person" : "no person"}, wherever the engine asks" do
+          claim = claim_by(name)
+          expect(claim.human_authored?).to be(person)
+          expect(claim.warrant).to eq(person ? "human_verified" : "asserted")
+          expect(Enliterator::Claim.understanding.exists?(claim.id)).to be(person)
+          expect(Enliterator::Mcp::Tools::RecordEntry.allocate.send(:warrant_for, claim, {})).to eq(person ? "human_verified" : "asserted")
+          expect(Enliterator::Mcp::Tools::RecordEntry.allocate.send(:claim_nature, claim)).to eq(person ? "curator_assertion" : "host_assertion")
+          wrong = claim_by("t:reader", key: "other", locked: false).tap { |c| c.supersede!(claim) }
+          expect(Enliterator::Claim.poison_times_for([ wrong ]).key?(wrong.id)).to be(person)
+        end
+      end
+    end
+
+    it "can't replace a person's ruling, and its own fact is no ruling" do
+      own = widget.assert_claim!(key: "author", value: "a", attributed_to: "humanities-import")
+      expect(widget.assert_claim!(key: "author", value: "b", attributed_to: "host").value).to eq("b")
+      expect(own.reload.status).to eq("superseded")
+
+      ruling = widget.correct_claim!(widget.enliterator_claims.live.find_by!(key: "author"), value: "c")
+      given  = widget.assert_claim!(key: "author", value: "d", attributed_to: "humanities-import")
+      expect(given).to eq(ruling)
+      expect(given.assertion_refused?).to be(true)
+    end
+  end
+
   describe "tending NOOPs a host-locked claim (the well stays unpoisoned)" do
     before do
       policy = Enliterator::Staffing::Policy.new do
