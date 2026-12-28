@@ -2,10 +2,17 @@ module Enliterator
   # Read-only status browser — the Report smoke alarm + the collection self-portrait
   # in the browser, with per-record drill-down into claims / visits / measures.
   class StatusController < ApplicationController
+    honors_member_scope! :index, :show
+
     def index
       # v0.13: the portrait of the SELECTED context (root = the whole collection).
       @synopsis = Enliterator::Synopsis.build(since: params[:since].presence, context: current_context)
       @children = current_context ? current_context.children.order(:name) : Enliterator::Context.roots.order(:name)
+
+      # The gaps of the records in view. The panels below are about the whole
+      # collection, so inside an audience scope they are left out.
+      lacunae_rollup
+      return if Enliterator::MemberScope.active?
 
       # v0.15: the next-cycle preview — GATED behind adoption (any ledger row).
       # v0.20: PREPARED, not censused — the preview reads the last cycle's
@@ -45,20 +52,6 @@ module Enliterator
           treatments: Enliterator::Treatment.all.index_by(&:signature)
         )
       end
-
-      # v0.46: the gaps rollup — gated on any open lacuna existing (adoption is
-      # global, like audit/condition; the data is scoped to the selected context).
-      # CORE caveat: until the diagnosis layer (v0.46.1) ships, every diagnosis is
-      # `undiagnosed`, so the rollup groups by facet (a diagnosis distribution
-      # can't exist yet). open-lacunae counts are LIVE (vs the prepared frontier).
-      if (@lacunae_adopted = Enliterator::Lacuna.open.exists?)
-        scope = Enliterator::Lacuna.open
-        scope = scope.where(context_id: current_context.id) if current_context
-        @lacunae_total       = scope.count
-        @lacunae_by_facet    = scope.group(:facet).count.sort_by { |_, n| -n }
-        @lacunae_by_diagnosis = scope.group(:diagnosis).count.reject { |d, _| d == "undiagnosed" }
-                                     .sort_by { |_, n| -n }
-      end
     end
 
     def show
@@ -71,7 +64,10 @@ module Enliterator
       end
 
       @record = klass.find_by(id: params[:id]) # nil (not raise) on miss
-      return render(:not_found, status: :not_found) if @record.nil?
+      # Outside the audience scope a record does not exist: the same answer.
+      if @record.nil? || !Enliterator::MemberScope.include?(@record)
+        return render(:not_found, status: :not_found)
+      end
 
       # Browser detail wants the WHOLE record, across facets AND contexts
       # (literacy_state is facet-scoped, for prompt context — not a drill-down).
@@ -102,6 +98,25 @@ module Enliterator
       # timeline (a single visit has no trajectory; the section is absent).
       @trajectories = Enliterator::Trajectory.for(@record, last: 6)
                         .select { |line| line[:steps].size > 1 }
+    end
+
+    private
+
+    # v0.46: the gaps rollup — gated on any open lacuna existing (adoption is
+    # global, like audit/condition; the data is scoped to the selected context).
+    # CORE caveat: until the diagnosis layer (v0.46.1) ships, every diagnosis is
+    # `undiagnosed`, so the rollup groups by facet (a diagnosis distribution
+    # can't exist yet). open-lacunae counts are LIVE (vs the prepared frontier).
+    def lacunae_rollup
+      scope = Enliterator::MemberScope.restrict(Enliterator::Lacuna.open, type_sql: "enliterator_lacunae.tendable_type",
+                                                                          id_sql: "enliterator_lacunae.tendable_id")
+      return unless (@lacunae_adopted = scope.exists?)
+
+      scope = scope.where(context_id: current_context.id) if current_context
+      @lacunae_total       = scope.count
+      @lacunae_by_facet    = scope.group(:facet).count.sort_by { |_, n| -n }
+      @lacunae_by_diagnosis = scope.group(:diagnosis).count.reject { |d, _| d == "undiagnosed" }
+                                   .sort_by { |_, n| -n }
     end
   end
 end

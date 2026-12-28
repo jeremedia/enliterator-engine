@@ -7,7 +7,21 @@ module Enliterator
     # collection (root rule), which is exactly the pre-v0.13 behavior.
     helper_method :current_context, :context_switcher_options
 
+    # The actions whose answer holds only what the audience scope shows. Inside
+    # a scope every other page is a 404 (fail closed, as Mcp.dispatch does with
+    # tools): a page added later cannot silently read around the scope.
+    class_attribute :member_scope_actions, instance_accessor: false, default: [].freeze
+    before_action :refuse_unscoped_page!
+
+    def self.honors_member_scope!(*actions) = self.member_scope_actions = actions.map(&:to_s).freeze
+
     private
+
+    def refuse_unscoped_page!
+      return if !Enliterator::MemberScope.active? || self.class.member_scope_actions.include?(action_name)
+      Enliterator.logger&.info("[enliterator] #{controller_name}##{action_name} does not honor the audience scope: 404")
+      head :not_found
+    end
 
     CONTEXT_COOKIE = :enliterator_context
 

@@ -27,8 +27,8 @@ module Enliterator
   # click-through, stats, recently-tended), the self-portrait (Synopsis: counts,
   # sample values, gaps, health), and every record lookup the MCP tools make.
   # Cache keys carry the scope's digest, so two audiences never share a cached
-  # count. MCP tools that do not honor it REFUSE to run inside a scope
-  # (Mcp.dispatch fails closed) — a tool added later cannot silently read
+  # count. Engine pages and MCP tools that do not honor it REFUSE to run inside
+  # a scope (a 404; Mcp.dispatch raises) — one added later cannot silently read
   # around it.
   module MemberScope
     KEY = :enliterator_member_scope
@@ -98,8 +98,21 @@ module Enliterator
       # casted ids under every heading pluck, 1–10 s each (v0.83.1). The CASE
       # is load-bearing: AND does not fix evaluation order in Postgres, and
       # casting another type's id (a bigint id to uuid) would raise.
+      #
+      # A Part's row is visible when its record is: the same probes, one step
+      # further, on the record the part names.
       def predicate_sql(type_sql:, id_sql:)
-        clauses = current.map do |rel|
+        conn  = Enliterator::Part.connection
+        parts = Enliterator::Part.quoted_table_name
+        part  = Enliterator::Part.unscoped.select(Arel.sql("1"))
+                  .where(Arel.sql("#{parts}.id = CAST(#{id_sql} AS #{Enliterator::Part.columns_hash.fetch('id').sql_type})"))
+                  .where(Arel.sql("(#{probes("#{parts}.record_type", "#{parts}.record_id").join(' OR ')})"))
+        own = "(CASE WHEN #{type_sql} = #{conn.quote(Enliterator::Part.name)} THEN EXISTS (#{part.to_sql}) ELSE FALSE END)"
+        "(#{(probes(type_sql, id_sql) << own).join(' OR ')})"
+      end
+
+      def probes(type_sql, id_sql)
+        current.map do |rel|
           klass = rel.klass
           conn  = klass.connection
           pk    = "#{klass.quoted_table_name}.#{conn.quote_column_name(klass.primary_key)}"
@@ -109,7 +122,6 @@ module Enliterator
                      .select(Arel.sql("1"))
           "(CASE WHEN #{type_sql} = #{conn.quote(klass.name)} THEN EXISTS (#{probe.to_sql}) ELSE FALSE END)"
         end
-        "(#{clauses.join(' OR ')})"
       end
     end
   end

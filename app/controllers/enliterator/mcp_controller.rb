@@ -15,6 +15,8 @@ module Enliterator
   # `isError: true` with an ACTIONABLE message (never a backtrace), so the
   # agent can adjust and retry.
   class McpController < ApplicationController
+    honors_member_scope! :rpc, :method_not_allowed   # Mcp.dispatch decides tool by tool
+
     # MCP clients carry no CSRF token; this endpoint is an API, not a form.
     skip_forgery_protection
 

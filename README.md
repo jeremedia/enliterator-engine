@@ -330,7 +330,10 @@ only those records exist inside the block — applied before counting and rankin
 subject click-through, the embedding pool, connections, collection_overview counts, the
 self-portrait behind Status and chat),
 deny-by-default for unnamed types, a withheld record indistinguishable from a missing one. MCP tools declare `honors_member_scope!`;
-`Mcp.dispatch` refuses any other tool inside a scope (`ScopeNotHonored`). No block, no change.
+`Mcp.dispatch` refuses any other tool inside a scope (`ScopeNotHonored`). The engine's pages follow
+the same rule: Status, record pages, the catalog, chat and `/mcp` answer inside a scope, every other
+page is a 404 there. On the Status overview the panels about the whole collection (heartbeat,
+condition, accuracy) are left out. No block, no change.
 
 **The basis paper** (v0.84). Beside the v0.75 digest, a visit stamps `input_refs.source_layout`
 (`[{basis, start, chars}]`) — the composition of the text its reader was given — when it says more

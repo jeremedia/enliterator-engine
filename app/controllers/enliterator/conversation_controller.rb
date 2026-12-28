@@ -5,6 +5,8 @@ module Enliterator
   class ConversationController < ApplicationController
     include ActionController::Live
 
+    honors_member_scope! :index, :stream   # not :replay, which holds what an earlier reader saw
+
     def index
       @synopsis = Enliterator::Synopsis.build(context: current_context)
       # The scope banner: the context cookie persists across visits, so the page

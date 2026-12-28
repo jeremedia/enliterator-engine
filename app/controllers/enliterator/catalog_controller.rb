@@ -5,6 +5,8 @@ module Enliterator
   # = the subject filter; ?type= and ?page= narrow and window the grid. All
   # the work lives in Enliterator::Catalog; this stays thin.
   class CatalogController < ApplicationController
+    honors_member_scope! :index, :wander
+
     def index
       @type         = safe_type
       @unknown_type = params[:type].presence if params[:type].present? && @type.nil?

@@ -149,6 +149,42 @@ RSpec.describe "v0.83 audience scope" do
     expect(labels).not_to include("Withheld C")
   end
 
+  describe "a visible record's parts" do
+    def part!(record, word)
+      part  = Enliterator::Part.create!(record: record, ordinal: 0, heading: "H", text: word,
+                                        content_digest: "d", char_start: 0, char_end: 1)
+      visit = part.enliterator_visits.create!(facet: "analysis", status: "succeeded", applied: true, tier: "cheap")
+      part.enliterator_claims.create!(key: "keywords", value: [ word ], status: "draft", visit: visit)
+      part
+    end
+
+    let!(:open_part)     { part!(open_a, "open words") }
+    let!(:withheld_part) { part!(withheld, "withheld words") }
+
+    it "count with it, and a hidden record's don't" do
+      out = with_scope { call_tool("browse_subjects") }
+      expect(heading_count(out, "open words")).to eq(1)
+      expect(heading_count(out, "withheld words")).to be_nil
+      expect(heading_count(call_tool("browse_subjects"), "withheld words")).to eq(1)
+    end
+
+    it "agree row by row with include?" do
+      rows = with_scope do
+        Enliterator::MemberScope.restrict(Enliterator::Claim.all, type_sql: "enliterator_claims.tendable_type",
+                                                                id_sql: "enliterator_claims.tendable_id").pluck(:id)
+      end
+      one_by_one = with_scope { Enliterator::Claim.all.select { |c| Enliterator::MemberScope.include?(c.tendable) }.map(&:id) }
+      expect(rows).to match_array(one_by_one)
+      expect(rows).to include(open_part.enliterator_claims.first.id)
+    end
+
+    it "a part of a type the scope doesn't name is absent, whatever its id looks like" do
+      withheld_part.update_columns(record_type: "Ghost", record_id: "not-a-number")
+      out = with_scope { call_tool("browse_subjects") }
+      expect(heading_count(out, "withheld words")).to be_nil
+    end
+  end
+
   # v0.83.1: the predicate probes the host's pk per candidate row instead of
   # materializing the visible set — and must never cast another type's id.
   it "correlates on the host primary key (no materialized IN over a cast projection)" do
