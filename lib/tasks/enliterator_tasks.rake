@@ -1,8 +1,8 @@
 # Enliterator scheduled tending walk.
 #
 # For every registered tendable model and every configured facet, enqueue a
-# TendingVisitJob for up to `tend_batch_size` records whose newest succeeded
-# visit is older than `stale_after` (or that have never succeeded). Hosts wire
+# TendingVisitJob for up to `tend_batch_size` records whose newest completed
+# reading is older than `stale_after` (or that have none). Hosts wire
 # this to their scheduler (HSDL: sidekiq-cron; others: solid_queue recurring).
 #
 #   bin/rails enliterator:tend
@@ -15,7 +15,6 @@ namespace :enliterator do
     config  = Enliterator.configuration
     facets = Array(config.tending_facets)
     batch   = config.tend_batch_size
-    cutoff  = Time.current - config.stale_after
     logger  = Enliterator.logger
 
     log = ->(msg) { logger ? logger.info("[enliterator:tend] #{msg}") : puts("[enliterator:tend] #{msg}") }
@@ -40,37 +39,17 @@ namespace :enliterator do
       facets.each do |facet|
         facet = facet.to_s
 
-        # Tendable ids that are FRESH for this facet: their newest succeeded
-        # visit finished at or after the cutoff. Everything else (stale or never
-        # succeeded) is a candidate. tendable_id is stored as a string, so cast
-        # the host PK to text for the comparison (works for bigint and uuid PKs).
-        fresh_ids =
-          Enliterator::Visit
-            .where(tendable_type: type_name, facet: facet, status: "succeeded")
-            .where("finished_at >= ?", cutoff)
-            .distinct
-            .pluck(:tendable_id)
+        due = Enliterator::Tending::DueRecords.new(model, facet, batch: batch)
+        due.records.each { |record| Enliterator::TendingVisitJob.perform_later(record, facet) }
 
-        pk    = model.primary_key
-        scope = model.all
-        unless fresh_ids.empty?
-          pk_sql = "CAST(#{model.quoted_table_name}.#{model.connection.quote_column_name(pk)} AS TEXT)"
-          scope  = scope.where("#{pk_sql} NOT IN (?)", fresh_ids)
-        end
-
-        # Pull one extra to detect whether the batch cap truncated the candidates.
-        candidates = scope.limit(batch + 1).to_a
-        capped     = candidates.size > batch
-        candidates = candidates.first(batch)
-
-        candidates.each do |record|
-          Enliterator::TendingVisitJob.perform_later(record, facet)
-        end
-
-        enqueued = candidates.size
+        enqueued = due.records.size
         total_enqueued += enqueued
 
-        note = capped ? " (cap #{batch} hit — more stale records remain for this model/facet)" : ""
+        note = due.capped? ? " (cap #{batch} hit — more stale records remain for this model/facet)" : ""
+        note += "; #{due.held} held back, failed less than #{due.class::PAUSE.in_hours.to_i} h ago" if due.held.positive?
+        if due.passed_over.positive?
+          note += "; #{due.passed_over} passed over, no model may read them (first: #{Enliterator.log_message(due.first_refusal)})"
+        end
         log.call("#{type_name} / #{facet}: enqueued #{enqueued}#{note}")
       end
     end

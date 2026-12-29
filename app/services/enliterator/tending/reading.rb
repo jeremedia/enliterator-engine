@@ -10,7 +10,7 @@ module Enliterator
     #      [{heading:, text:}] in document order; Part.refresh_for! reconciles.
     #   2. Read     — each part is tended on the analysis facet (a plain
     #      Visitor pass: vocabulary, escalation, suggestions, provenance all
-    #      apply). A part whose content is unchanged since its last succeeded
+    #      apply). A part whose content is unchanged since its last completed
     #      read is SKIPPED — re-reading an unchanged section is pure NOOP
     #      spend (the v0.14 verdict, applied inside the document).
     #   3. Place    — each part gets a `kind: "part"` embedding (deliberately
@@ -134,13 +134,14 @@ module Enliterator
         Array(record.to_enliterator_parts)
       end
 
-      # Unchanged content + a succeeded read = nothing new to learn. The
+      # Unchanged content + a completed read = nothing new to learn. The
       # digest moved iff refresh_for! updated the row, so updated_at vs the
-      # last succeeded visit is the same source-change predicate the
+      # last completed visit is the same source-change predicate the
       # heartbeat uses on records.
       def fresh?(part)
         last = part.enliterator_visits
-                   .where(facet: @facet, status: "succeeded")
+                   .completed
+                   .where(facet: @facet)
                    .maximum(:started_at)
         last.present? && part.updated_at <= last
       end

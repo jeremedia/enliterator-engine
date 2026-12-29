@@ -113,6 +113,11 @@ RSpec.describe "in-house only records" do
       expect(Enliterator::InHouse.allows?(Object.new)).to be(false)
     end
 
+    it "a model without a name isn't named in the refusal" do
+      expect { Enliterator::InHouse.check!(secret, RecordingModel.new(""), tier: "second") }
+        .to raise_error(Enliterator::InHouse::Refused, /and the model at tier "second" is not known/)
+    end
+
     it "a section whose record is gone counts as marked, where any model carries the mark" do
       part = Enliterator::Part.create!(record: open, ordinal: 0, heading: "H", text: "t",
                                        content_digest: "d", char_start: 0, char_end: 1)
@@ -185,6 +190,51 @@ RSpec.describe "in-house only records" do
         every_tier_is!(house)
         secret.tend!(facet: "summary", embedder: null)
         expect(house).to be_saw(WORD)
+      end
+
+      describe "and only the second model of the climb is outside" do
+        def climb!(promotions)
+          Enliterator.configure do |c|
+            c.staffing = Enliterator::Staffing::Policy.new do
+              facet :summary, tier: "inside", terms: { summary: "An abstract." }
+              ladder %w[inside second]
+              on_prem_tiers %w[inside second]
+              max_promotions promotions
+            end
+          end
+          allow(Enliterator).to receive(:llm).with(tier: "second").and_return(outside)
+        end
+
+        it "refuses before the first model is paid, and records no visit" do
+          climb!(1)
+          expect { expect { secret.tend!(facet: "summary", embedder: null) }
+            .to raise_error(Enliterator::InHouse::Refused, /the model "outside" at tier "second" is not known as in-house/) }
+            .not_to change(Enliterator::Visit, :count)
+          expect(inside.seen + outside.seen).to be_empty
+        end
+
+        it "reads if the climb can't reach that model" do
+          climb!(0)
+          secret.tend!(facet: "summary", embedder: null)
+          expect(inside).to be_saw(WORD)
+          expect(outside.seen).to be_empty
+        end
+
+        it "still says that no model is set up, when that is what's wrong with the second one" do
+          climb!(1)
+          allow(Enliterator).to receive(:llm).with(tier: "second").and_return(Enliterator::Adapters::LLM::Null.new)
+          Enliterator.configuration.allow_null_llm = false
+          expect { secret.tend!(facet: "summary", embedder: null) }
+            .to raise_error(Enliterator::ConfigurationError, /Null LLM adapter for tier "second"/)
+          expect(inside.seen).to be_empty
+        end
+
+        it "asks for no second model in advance for a record that isn't marked" do
+          climb!(1)
+          expect(Enliterator).not_to receive(:llm).with(tier: "second")
+          open.tend!(facet: "summary", embedder: null)
+          expect(inside.seen.size).to eq(1)
+        end
       end
 
       it "refuses nothing where no record is marked" do

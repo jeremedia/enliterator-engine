@@ -81,6 +81,16 @@ RSpec.describe Enliterator::Brief do
     expect(r).to eq(records: 1, parts_read: 1, parts_failed: 1, syntheses: 1, tokens: 35)
   end
 
+  it "counts a part as failed by how its last reading ended" do
+    parts = Enliterator::Part.refresh_for!(widget, [ { heading: "A", text: "t1" }, { heading: "B", text: "t2" }, { heading: "C", text: "t3" } ])
+    outcomes = [ %w[failed succeeded], %w[succeeded failed], %w[failed deferred] ]
+    parts.zip(outcomes).each do |part, statuses|
+      statuses.each { |status| visit!(part, facet: "analysis", reason: "deep_read", status: status) }
+    end
+    # The second was read, and then a later reading of it failed: both happened.
+    expect(described_class.report[:readings]).to include(parts_read: 2, parts_failed: 2)
+  end
+
   it "reports governance motion: suggestions filed, terms moved, audits by source" do
     visit = visit!(widget)
     claim = widget.enliterator_claims.create!(key: "topic", value: "x", status: "live", visit: visit)
