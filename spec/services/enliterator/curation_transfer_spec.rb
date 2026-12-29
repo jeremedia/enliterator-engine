@@ -480,6 +480,16 @@ RSpec.describe Enliterator::CurationTransfer do
         expect(live.map(&:value)).to eq([ "right" ])
       end
 
+      it "so does one with its verdict" do
+        ruling = w.correct_claim!(claims.first, value: "right")
+        human!(claims.first, "contradicted", corrected: ruling)
+        described_class.export(file)
+        Enliterator::Audit.human.delete_all
+        undo!(ruling)
+        expect(outcomes).to eq("attach_correction" => 1)
+        expect(live.map(&:value)).to eq([ "right" ])
+      end
+
       it "another person's decision beside them stays, for a ruling and for a correction with its verdict" do
         [ false, true ].each do |with_verdict|
           Enliterator::Claim.delete_all
@@ -494,6 +504,88 @@ RSpec.describe Enliterator::CurationTransfer do
           expect(live).to contain_exactly(*claims, beside)
         end
       end
+    end
+
+    describe "where only the copy has marked the key" do
+      def mark!(on)
+        Enliterator.configure do |c|
+          c.staffing = Enliterator::Staffing::Policy.new { keys_hold one: %w[finding] if on }
+        end
+      end
+
+      # On the copy the person's word replaced both values. Here it would replace one.
+      { "a ruling" => false, "a correction with its verdict" => true }.each do |what, with_verdict|
+        it "holds #{what}, and says why" do
+          a, b = %w[A B].map { |value| claim!(w, key: "finding", value: value) }
+          mark!(true)
+          ruling = w.correct_claim!(a, value: "right")
+          human!(a, "contradicted", corrected: ruling) if with_verdict
+          described_class.export(file)
+          Enliterator::Audit.human.delete_all
+          undo!(ruling)
+          mark!(false)
+          Rails.application.load_tasks unless Rake::Task.task_defined?("enliterator:import_curation")
+          ENV["FILE"] = file
+          task = Rake::Task["enliterator:import_curation"].tap(&:reenable)
+          expect { task.invoke }.to output(/\(held: "right", by human; it replaced several values/).to_stdout
+          2.times do
+            row = described_class.import(file, apply: true)[:rows].sole
+            expect(row[:outcome]).to end_with("_held")
+            expect(row[:reason]).to match(/several values/)
+          end
+          expect(live).to contain_exactly(a, b)
+          b.update!(status: "superseded")
+          expect(outcomes.keys.sole).to eq(with_verdict ? "attach_correction" : "rule")
+          expect(live.map(&:value)).to eq([ "right" ])
+        ensure
+          ENV.delete("FILE")
+        end
+      end
+
+      it "makes a ruling that there is no value: that replaces them all in any case" do
+        a, _b = %w[A B].map { |value| claim!(w, key: "finding", value: value) }
+        blank = w.adjudicate_absent!(a, key: "finding")
+        described_class.export(file)
+        undo!(blank)
+        expect(outcomes).to eq("rule" => 1)
+        expect(live.map(&:value)).to eq([ "" ])
+      end
+
+      it "makes one that replaced a single value on the copy, where a duplicate stands" do
+        a, b = Array.new(2) { claim!(w, key: "finding", value: "A") }
+        ruling = w.correct_claim!(a, value: "right")
+        described_class.export(file)
+        undo!(ruling)
+        expect(outcomes).to eq("rule" => 1)
+        expect(live.map(&:value)).to contain_exactly("right", "A")
+        expect([ a, b ].count { |c| c.reload.superseded_by_id }).to eq(1)
+      end
+    end
+
+    it "names the locked claims a correction of a marked key takes with it, before and after" do
+      Rails.application.load_tasks unless Rake::Task.task_defined?("enliterator:import_curation")
+      Enliterator.configure { |c| c.staffing = Enliterator::Staffing::Policy.new { keys_hold one: %w[finding] } }
+      [ false, true ].each do |with_verdict|
+        Enliterator::Claim.delete_all
+        c = claim!(w, key: "finding", value: "wrong")
+        ruling = w.correct_claim!(c, value: "right")
+        human!(c, "contradicted", corrected: ruling) if with_verdict
+        described_class.export(file)
+        Enliterator::Audit.human.delete_all
+        undo!(ruling)
+        claim!(w, key: "finding", value: "a reader's")
+        fact = claim!(w, key: "finding", value: "a host's").tap { |x| x.update!(attributed_to: "host", locked: true) }
+        [ nil, "1" ].each do |apply|
+          ENV["FILE"], ENV["APPLY"] = file, apply
+          task = Rake::Task["enliterator:import_curation"].tap(&:reenable)
+          said = /^    also replaces the locked claim ##{fact.id}: "a host's", by host\n\z/
+          expect { task.invoke }.to output(said).to_stdout
+        end
+        expect(live.map(&:value)).to eq([ "right" ])
+      end
+    ensure
+      ENV.delete("FILE")
+      ENV.delete("APPLY")
     end
 
     it "the task says what is held, and whose it is" do
@@ -514,5 +606,108 @@ RSpec.describe Enliterator::CurationTransfer do
     ensure
       ENV.delete("FILE")
     end
+  end
+end
+
+# Two connections, so these rows are committed for real and taken away again.
+RSpec.describe Enliterator::CurationTransfer, "while a person decides on the same key" do
+  self.use_transactional_tests = false
+
+  let(:file) { Rails.root.join("tmp", "curation-#{SecureRandom.hex(4)}.json").to_s }
+  let(:w)    { @widget = Widget.create!(title: "T", body: "b") }
+
+  before do
+    Enliterator.configure { |c| c.staffing = Enliterator::Staffing::Policy.new { keys_hold one: %w[finding] } }
+  end
+
+  after do
+    @person&.join(20)
+    FileUtils.rm_f(file)
+    claims = Enliterator::Claim.where(tendable: @widget)
+    Enliterator::Audit.where(claim_id: claims.select(:id)).delete_all
+    claims.update_all(superseded_by_id: nil)
+    [ Enliterator::Claim, Enliterator::Visit, Enliterator::Measure ].each { |m| m.where(tendable: @widget).delete_all }
+    Widget.where(id: @widget.id).delete_all
+  end
+
+  # `older`: a duplicate stands beside the wrong claim. A person's assert_claim! takes the
+  # newest one's place, so the wrong claim is still there to be corrected.
+  def corrected_on_the_copy!(with_verdict, older)
+    visit  = w.enliterator_visits.create!(facet: "summary", status: "succeeded", applied: true)
+    wrong  = w.enliterator_claims.create!(key: "finding", value: "wrong", status: "draft", visit: visit)
+    ruling = w.correct_claim!(wrong, value: "from the copy", note: "K")
+    if with_verdict
+      Enliterator::Audit.create!(claim: wrong, verdict: "contradicted", source: "human", auditor: "K", corrected_claim: ruling)
+    end
+    described_class.export(file)
+    Enliterator::Audit.where(claim_id: wrong.id).delete_all
+    wrong.update_columns(superseded_by_id: nil, status: "draft")
+    ruling.delete
+    w.enliterator_claims.create!(key: "finding", value: "beside", status: "draft", visit: visit) if older
+  end
+
+  def person(&block)
+    @person = Thread.new { Widget.connection_pool.with_connection { block.call(Widget.find(@widget.id)) } }
+    @person.report_on_exception = false
+  end
+
+  def decide!(record) = record.assert_claim!(key: "finding", value: "decided here", attributed_to: "human:J")
+
+  def waiting? = Enliterator::Claim.uncached { Enliterator::Claim.connection.select_value("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())") }.positive?
+
+  def until_waiting
+    40.times { return true if waiting?; sleep 0.05 }
+    false
+  end
+
+  def live = Enliterator::Claim.live.where(tendable: @widget, key: "finding").map(&:value)
+
+  { "a ruling" => [ false, "rule", "ruling_held" ],
+    "a correction with its verdict" => [ true, "attach_correction", "correction_held" ] }.each do |what, (with_verdict, made, held)|
+    [ false, true ].each do |older|
+      describe "#{what}#{", with an old duplicate" if older}" do
+        before { corrected_on_the_copy!(with_verdict, older) }
+
+        it "isn't made over a person's decision that was being saved when the import began" do
+          inside, go = Queue.new, Queue.new
+          person do |record|
+            record.with_claims_lock do
+              decide!(record)
+              inside << true
+              go.pop
+            end
+          end
+          inside.pop
+          import = Thread.new { Widget.connection_pool.with_connection { described_class.import(file, apply: true) } }
+          import.report_on_exception = false
+          expect(until_waiting).to be(true)
+          go << true
+          counts = import.value[:counts]
+          expect(live).to match_array([ "decided here", *("wrong" if older) ])
+          expect(counts).to eq(held => 1)
+        end
+
+        # The lock is taken in a nested transaction and has to outlast it.
+        it "lets a person who comes after the look wait for the whole import, and their decision stands" do
+          waited = []
+          writes = with_verdict ? :replay_correction : :rule!
+          allow(described_class).to receive(writes).and_wrap_original do |original, *args|
+            person { |record| decide!(record) }
+            waited << until_waiting
+            original.call(*args).tap { waited << waiting? }
+          end
+          expect(described_class.import(file, apply: true)[:counts]).to eq(made => 1)
+          @person.join(20)
+          expect(waited).to eq([ true, true ])
+          expect(live).to eq([ "decided here" ])
+        end
+      end
+    end
+  end
+
+  it "holds no lock for a dry run" do
+    corrected_on_the_copy!(false, false)
+    expect_any_instance_of(Widget).not_to receive(:with_claims_lock)
+    described_class.import(file)
   end
 end

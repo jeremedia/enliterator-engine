@@ -1146,13 +1146,19 @@ module Enliterator
       end
 
       # With what was behind it, where the error doesn't say: "Connection error." alone
-      # can be an outage, a wrong address or a certificate.
+      # can be an outage, a wrong address or a certificate. Kept short, and always text the
+      # database takes: the visit has to end, whatever the error can say.
       def error_text(error)
-        cause = error.cause
-        return error.message if cause.nil? || error.message.include?(cause.message)
-        "#{error.message} (#{cause.class}: #{cause.message.truncate(300)})"
+        said  = message_of(error)
+        cause = error.cause && message_of(error.cause)
+        text  = said.truncate(1_500)
+        cause.nil? || said.include?(cause) ? text : "#{text} (#{error.cause.class}: #{cause.truncate(300)})"
+      end
+
+      def message_of(error)
+        error.message.to_s.encode("UTF-8", invalid: :replace, undef: :replace).delete("\0")
       rescue StandardError
-        error.message   # the visit has to end, whatever the cause can say
+        error.class.name.to_s
       end
 
       def input_refs_for(visit, neighbors:, state:)

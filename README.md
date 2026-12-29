@@ -603,7 +603,9 @@ Curation already filed on a target goes home with `rake enliterator:export_curat
 re-attach to the same claims, corrections re-mint where the claim is still live, the rest is reported.
 People's rulings without a verdict travel in the same file and are made again where what they replaced
 still stands. A copy sends only what was decided on it since its last import. Where a person has decided
-on the authoring host too, the ruling or correction is held and listed, for somebody to settle. A copy takes
+on the authoring host too, the ruling or correction is held and listed, for somebody to settle. So is one that replaced several
+values on a copy that marks the key with `keys_hold`, if the authoring host doesn't: use the same line on
+both. The task names every other locked claim that a correction of a marked key replaces. A copy takes
 no curation in, because its next import would drop it. A file with such rulings needs an engine that knows them on the authoring host too; an older
 one refuses it.
 Since v0.90 the data decides when `curation_writes` is unset: every import records a lineage event

@@ -87,6 +87,8 @@ module Enliterator
     #   rule              the ruling is made here
     #   ruling_held       something else stands here by now, or nothing does any more,
     #                     so it needs a human decision (reported)
+    # A held row can carry a reason:. Where a correction of a marked key takes other locked
+    # claims with it, its row names them (replaces_locked:).
     def import(path, apply: false)
       payload = JSON.parse(File.read(path))
       unless Enliterator.curation_writes?
@@ -99,14 +101,31 @@ module Enliterator
       minted = []   # claims here that decisions in this file have made, now or in an earlier
                     # run: a later decision in the file may replace them
       Enliterator::Audit.transaction do
-        payload["audits"].each { |a| rows << plan_and_apply(a, apply: apply, minted: minted) }
-        Array(payload["rulings"]).each { |r| rows << plan_and_rule(r, apply: apply, minted: minted) }
+        payload["audits"].each do |a|
+          rows << in_turn(a["claim"], apply) { plan_and_apply(a, apply: apply, minted: minted) }
+        end
+        Array(payload["rulings"]).each do |r|
+          rows << in_turn(r["claim"], apply) { plan_and_rule(r, apply: apply, minted: minted) }
+        end
         raise ActiveRecord::Rollback unless apply
       end
       { counts: rows.map { |r| r[:outcome] }.tally, rows: rows }
     end
 
     # ---- internals ------------------------------------------------------
+
+    # Takes the lock on the record's claims before the look at what stands, or a person
+    # could decide between the look and the writing and be overwritten. It is held to the
+    # end of the import. A dry run writes nothing and takes none.
+    def in_turn(fp, apply, &block)
+      record = apply && record_of(fp)
+      record ? record.with_claims_lock(&block) : block.call
+    end
+
+    def record_of(fp)
+      klass = fp.presence && fp["tendable_type"].safe_constantize
+      klass && klass.find_by(klass.primary_key => fp["tendable_id"])
+    end
 
     def fingerprint(claim)
       return nil unless claim
@@ -144,8 +163,7 @@ module Enliterator
       fp, ruling = r["claim"], r["ruling"]
       row = { prod_claim_id: r["claim_id"], key: fp["key"], verdict: ruling["kind"],
               record: "#{fp['tendable_type']}/#{fp['tendable_id']}" }
-      klass   = fp["tendable_type"].safe_constantize
-      record  = klass && klass.find_by(klass.primary_key => fp["tendable_id"])
+      record  = record_of(fp)
       context = fp["context_key"] && Enliterator::Context.find_by(key: fp["context_key"])
       return row.merge(outcome: "unmatched") if record.nil? || (fp["context_key"] && context.nil?)
 
@@ -165,8 +183,28 @@ module Enliterator
         return row.merge(outcome: "ruling_held", held_correction: ruling)
       end
 
+      by_value = ruling["kind"] != "retract" || wrong&.locked   # rule! writes it with correct_claim!
+      marked   = Enliterator::Vocabulary.holding_for(fp["key"], context: context)
+      if by_value && !marked && rejected(standing, r["replaced"]) > 1
+        return row.merge(outcome: "ruling_held", held_correction: ruling, reason: ONE_OF_SEVERAL)
+      end
+
+      row[:replaces_locked] = locked_beside(standing, wrong) if by_value && marked
       minted << rule!(record, fp["key"], context, wrong, ruling).id if apply
       row.merge(outcome: "rule", claim_id: wrong&.id)
+    end
+
+    ONE_OF_SEVERAL = "it replaced several values that stand here, and without keys_hold only one would go"
+
+    # How many of the claims it replaced still stand here, by value.
+    def rejected(standing, replaced)
+      left = Array(replaced).map { |old| old["value_digest"] }
+      standing.count { |c| (i = left.index(value_digest(c.value))) && left.delete_at(i) }
+    end
+
+    # A correction of a marked key also takes these, a host's facts among them.
+    def locked_beside(standing, wrong)
+      (standing - [ wrong ]).select(&:locked).map { |c| { claim_id: c.id, value: c.value, attributed_to: c.attributed_to } }
     end
 
     def rule!(record, key, context, wrong, ruling)
@@ -189,7 +227,7 @@ module Enliterator
       return nil unless fresh
 
       { "kind" => Enliterator::Claim.blank_value?(fresh.value) ? "retract" : "correct",
-        "value" => fresh.value, "attributed_to" => fresh.attributed_to }
+        "value" => fresh.value, "attributed_to" => fresh.attributed_to, "replaced" => replaced_by(fresh) }
     end
 
     def plan_and_apply(a, apply:, minted:)
@@ -209,8 +247,16 @@ module Enliterator
 
       corr = a["correction"]
       live = claim.superseded_by_id.nil? && claim.status != "superseded"
-      if corr && live && decided_here?(claim, a, minted)
-        return base.merge(outcome: "correction_held", claim_id: claim.id, held_correction: corr)
+      if corr && live
+        standing = standing_with(claim)
+        held     = base.merge(outcome: "correction_held", claim_id: claim.id, held_correction: corr)
+        return held if decided_here?(standing, a, minted)
+
+        by_value = corr["kind"] != "retract"
+        marked   = Enliterator::Vocabulary.holding_for(claim.key, context: claim.context)
+        return held.merge(reason: ONE_OF_SEVERAL) if by_value && !marked && rejected(standing, corr["replaced"]) > 1
+
+        base[:replaces_locked] = locked_beside(standing, claim) if by_value && marked
       end
 
       outcome =
@@ -232,14 +278,18 @@ module Enliterator
 
     # Does a person's decision stand here that isn't the claim the correction is about?
     # Older files hold no time; there the id has to do.
-    def decided_here?(claim, audit, minted)
+    def decided_here?(standing, audit, minted)
       made  = audit["claim"]["created_at"]
       about = lambda do |c|
         minted.include?(c.id) || (made ? made == time_of(c) : c.id == audit["claim_id"])
       end
+      standing.any? { |c| c.human_authored? && !about.call(c) }
+    end
+
+    # What stands for the claim's key, itself included.
+    def standing_with(claim)
       Enliterator::Claim.live.where(tendable_type: claim.tendable_type, tendable_id: claim.tendable_id,
-                                    key: claim.key, context_id: claim.context_id)
-                        .any? { |c| c.human_authored? && !about.call(c) }
+                                    key: claim.key, context_id: claim.context_id).to_a
     end
 
     # Same id and same fingerprint; else the record+key's claim whose value

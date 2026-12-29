@@ -339,7 +339,10 @@ namespace :enliterator do
       what = held && (held["kind"] == "retract" ? "that there is no value" : held["value"].to_json)
       puts "  #{r[:outcome].ljust(18)} #{r[:prod_audit_id] ? "prod audit ##{r[:prod_audit_id]}" : 'prod ruling'} claim ##{r[:prod_claim_id]} " \
            "#{r[:record]} #{r[:key]} → #{r[:verdict]}" \
-           "#{" (held: #{what}, by #{held['attributed_to']})" if held}"
+           "#{" (held: #{what}, by #{held['attributed_to']}#{"; #{r[:reason]}" if r[:reason]})" if held}"
+      Array(r[:replaces_locked]).each do |c|
+        puts "    also replaces the locked claim ##{c[:claim_id]}: #{c[:value].to_json}, by #{c[:attributed_to]}"
+      end
     end
   end
 
