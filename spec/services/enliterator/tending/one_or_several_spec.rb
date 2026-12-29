@@ -427,6 +427,15 @@ RSpec.describe "One value or several (keys_hold)" do
       expect(@reader.told).to match_array(%w[terms sources])
     end
 
+    it "gets the keys that hold several where it reads" do
+      child = Enliterator::Context.create!(key: "child", name: "Child")
+      policy! { context("child") { keys_hold several: %w[other] } }
+      answer!("title", %w[ADD a], context: child)
+      expect(@reader.told).to match_array(%w[terms other])
+      answer!("title", %w[ADD a])
+      expect(@reader.told).to eq(%w[terms])
+    end
+
     it "reaches the audition too" do
       reader = OneOrSeveralReader.new([])
       bakeoff = Enliterator::Bakeoff.allocate

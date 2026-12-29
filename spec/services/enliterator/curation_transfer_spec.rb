@@ -462,6 +462,40 @@ RSpec.describe Enliterator::CurationTransfer do
       end
     end
 
+    # For a marked key a correction replaces every live claim (correct_claim!), so nothing
+    # but the check before it keeps a person's decision that stands here.
+    describe "for a key that holds one value" do
+      before do
+        Enliterator.configure { |c| c.staffing = Enliterator::Staffing::Policy.new { keys_hold one: %w[finding] } }
+      end
+
+      let(:claims) { %w[wrong older].map { |value| claim!(w, key: "finding", value: value) } }
+
+      it "one correction replaces all that it replaced on the copy" do
+        ruling = w.correct_claim!(claims.first, value: "right")
+        described_class.export(file)
+        undo!(ruling)
+        expect(live).to match_array(claims)
+        expect(outcomes).to eq("rule" => 1)
+        expect(live.map(&:value)).to eq([ "right" ])
+      end
+
+      it "another person's decision beside them stays, for a ruling and for a correction with its verdict" do
+        [ false, true ].each do |with_verdict|
+          Enliterator::Claim.delete_all
+          claims = %w[wrong older].map { |value| claim!(w, key: "finding", value: value) }
+          ruling = w.correct_claim!(claims.first, value: "right")
+          human!(claims.first, "contradicted", corrected: ruling) if with_verdict
+          described_class.export(file)
+          Enliterator::Audit.human.delete_all
+          undo!(ruling)
+          beside = claim!(w, key: "finding", value: "K's").tap { |x| x.update!(attributed_to: "human:K", locked: true) }
+          expect(outcomes).to eq((with_verdict ? "correction_held" : "ruling_held") => 1)
+          expect(live).to contain_exactly(*claims, beside)
+        end
+      end
+    end
+
     it "the task says what is held, and whose it is" do
       Rails.application.load_tasks unless Rake::Task.task_defined?("enliterator:import_curation")
       ruling = w.assert_claim!(key: "finding", value: "right", attributed_to: "human:K")
