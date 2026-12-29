@@ -824,7 +824,9 @@ end
 
 For a key that holds **one** value, a new value replaces the old claim, also when the
 reader sends ADD. For a key that holds **several**, ADD adds its terms to the standing
-list and UPDATE replaces the whole list; readers are told so in the prompt. All entries
+list and UPDATE replaces the whole list; readers are told so in the prompt. A list
+that grows takes the lower confidence and status of the two claims, so a verified list can
+become a draft again. All entries
 of one answer for a key count together. A model that can't be told, because its `tend`
 takes no `holds_several:`, has its answer for these keys written as if they had no mark,
 and the log says `several_not_told`. If you write an adapter of your own, name `holds_several:`
