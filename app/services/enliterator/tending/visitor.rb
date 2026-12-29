@@ -1053,7 +1053,9 @@ module Enliterator
       def error_text(error)
         cause = error.cause
         return error.message if cause.nil? || error.message.include?(cause.message)
-        "#{error.message} (#{cause.class}: #{cause.message})"
+        "#{error.message} (#{cause.class}: #{cause.message.truncate(300)})"
+      rescue StandardError
+        error.message   # the visit has to end, whatever the cause can say
       end
 
       def input_refs_for(visit, neighbors:, state:)

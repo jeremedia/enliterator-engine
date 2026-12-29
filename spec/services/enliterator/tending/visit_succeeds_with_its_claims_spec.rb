@@ -81,6 +81,27 @@ RSpec.describe "A visit succeeds together with its claims" do
       expect(visits.sole).to have_attributes(status: "deferred", error: "Connection error. (OpenSSL::SSL::SSLError: certificate verify failed)")
     end
 
+    it "fails the visit also when what was behind it can't be said, and keeps it short" do
+      { "x" * 5_000 => 400, nil => 20 }.each do |text, at_most|
+        behind = RuntimeError.new(text || "unsayable")
+        behind.define_singleton_method(:message) { raise "no words" } if text.nil?
+        error = begin
+          begin
+            raise behind
+          rescue RuntimeError
+            raise ArgumentError, "it failed"
+          end
+        rescue ArgumentError => e
+          e
+        end
+        allow_any_instance_of(Enliterator::Tending::Visitor).to receive(:create_claim).and_raise(error)
+        expect { tend! }.to raise_error(ArgumentError)
+        expect(visits.last.status).to eq("failed")
+        expect(visits.last.error).to start_with("it failed")
+        expect(visits.last.error.length).to be <= at_most
+      end
+    end
+
     it "doesn't say it twice" do
       behind = begin
         begin
