@@ -200,8 +200,8 @@ RSpec.describe "Conversation federation", type: :request do
   # ── v0.39 Chat retention ─────────────────────────────────────────────────
   # When chat_federation + chat_retention are both on, every POST to
   # /enliterator/chat/stream persists a Chat::Turn under a Chat::Conversation
-  # keyed by the client-supplied conversation_token. A second POST with the SAME
-  # token appends ordinal 2 into the SAME conversation. When retention is OFF,
+  # that the server named: the page gets a signed ticket for it and sends that along.
+  # A replay link holds the bare token, which adds nothing. When retention is OFF,
   # the body is byte-identical (token + done) and NO Turn rows are created.
   describe "chat_retention capture" do
     let(:llm_tt) do
@@ -216,39 +216,101 @@ RSpec.describe "Conversation federation", type: :request do
                                  tools: %w[search], tier: "cheap")
     end
 
-    it "with retention ON: persists a Turn under the given conversation_token" do
-      Enliterator.configuration.chat_retention = true
-
-      post "/enliterator/chat/stream",
-           params: { question: "what is this?", conversation_token: "tok1" }
-
+    def ask!(question, sent = nil)
+      post "/enliterator/chat/stream", params: { question: question, conversation_token: sent }.compact
       expect(response.body).to include("event: token")
-      conv = Enliterator::Chat::Conversation.find_by(token: "tok1")
-      expect(conv).not_to be_nil
-      expect(conv.source).to eq("live")
-      expect(conv.turns.count).to eq(1)
-      turn = conv.turns.first
-      expect(turn.ordinal).to eq(1)
-      expect(turn.question).to eq("what is this?")
-      expect(turn.answer).to eq("the answer")
-      expect(turn.desk_name).to eq("Frontdesk")
     end
 
-    it "with retention ON: a second POST with the same token appends ordinal 2" do
-      Enliterator.configuration.chat_retention = true
-      # Allow the stub to return a ToolTurn on both calls
-      allow(Enliterator).to receive(:llm).and_return(
-        double(converse_with_tools: llm_tt))
+    # What the page was given for its questions, as its script holds it.
+    def ticket_of_a_page
+      get "/enliterator/chat"
+      JSON.parse(response.body[/var conversationTicket = (.*);$/, 1])
+    end
 
-      post "/enliterator/chat/stream",
-           params: { question: "first question", conversation_token: "tok1" }
-      post "/enliterator/chat/stream",
-           params: { question: "second question", conversation_token: "tok1" }
+    def conversations = Enliterator::Chat::Conversation.order(:id).map { |c| c.turns.map(&:question) }
 
-      conv = Enliterator::Chat::Conversation.find_by(token: "tok1")
-      expect(conv.turns.count).to eq(2)
-      expect(conv.turns.map(&:ordinal)).to eq([ 1, 2 ])
-      expect(conv.turns.map(&:question)).to eq([ "first question", "second question" ])
+    context "with retention ON" do
+      before { Enliterator.configuration.chat_retention = true }
+
+      it "keeps the questions of one page in one conversation, in order" do
+        ticket = ticket_of_a_page
+        expect(response.body).to include('body.append("conversation_token", conversationTicket)')
+        ask!("first question", ticket)
+        ask!("second question", ticket)
+
+        conv = Enliterator::Chat::Conversation.sole
+        expect(conv.source).to eq("live")
+        expect(conv.turns.map(&:ordinal)).to eq([ 1, 2 ])
+        expect(conv.turns.map(&:question)).to eq([ "first question", "second question" ])
+        expect(conv.turns.first).to have_attributes(answer: "the answer", desk_name: "Frontdesk")
+      end
+
+      it "lets nobody keep the page with its ticket, neither the browser nor a cache" do
+        ticket_of_a_page
+        expect(response.headers["Cache-Control"]).to eq("no-store")
+      end
+
+      it "keeps the question when another one has just begun the conversation" do
+        ticket = ticket_of_a_page
+        kept   = Enliterator::Chat::Conversation
+        begun  = nil
+        # Its row appears after this request looked for one and before it makes its own.
+        allow_any_instance_of(ActiveRecord::Relation).to receive(:create_or_find_by).and_wrap_original do |m, *args, &block|
+          begun ||= kept.insert_all([ { token: kept.token_in(ticket), source: "live" } ])
+          m.call(*args, &block)
+        end
+        ask!("this one", ticket)
+        expect(begun).to be_present
+        expect(conversations).to eq([ [ "this one" ] ])
+      end
+
+      it "keeps with the conversation which collection it was asked in" do
+        Enliterator::Context.create!(key: "maps", name: "Maps")
+        get "/enliterator/chat", params: { context: "maps" }
+        ask!("where?", ticket_of_a_page)
+        expect(Enliterator::Chat::Conversation.sole).to have_attributes(context: "maps", source: "live")
+      end
+
+      it "gives every page a conversation of its own" do
+        one, two = ticket_of_a_page, ticket_of_a_page
+        ask!("on the first page", one)
+        ask!("on the second page", two)
+        expect(conversations).to eq([ [ "on the first page" ], [ "on the second page" ] ])
+      end
+
+      it "takes no token the browser made up" do
+        ask!("a question", "made-up")
+        ask!("another", "made-up")
+        expect(conversations).to eq([ [ "a question" ], [ "another" ] ])
+        expect(Enliterator::Chat::Conversation.pluck(:token)).to all(match(/\A\h{8}(-\h{4}){3}-\h{12}\z/))
+      end
+
+      it "lets nobody add to a conversation who only has its replay link" do
+        ask!("mine", ticket_of_a_page)
+        link = Enliterator::Chat::Conversation.sole.token
+        ask!("not mine", link)
+        expect(conversations).to eq([ [ "mine" ], [ "not mine" ] ])
+      end
+
+      it "takes no ticket that was changed, or signed for something else" do
+        ticket = ticket_of_a_page
+        ask!("mine", ticket)
+        token = Enliterator::Chat::Conversation.sole.token
+        data, signature = ticket.split("--")
+        ask!("changed", "#{data}--#{signature.reverse}")
+        ask!("for something else", Rails.application.message_verifier("something else").generate(token))
+        expect(conversations).to eq([ [ "mine" ], [ "changed" ], [ "for something else" ] ])
+      end
+
+      it "still answers and records a question that comes without any" do
+        ask!("no ticket")
+        expect(conversations).to eq([ [ "no ticket" ] ])
+      end
+    end
+
+    it "with retention OFF: the page is given no ticket" do
+      expect(ticket_of_a_page).to be_nil
+      expect(response.headers["Cache-Control"]).not_to include("no-store")
     end
 
     it "with retention OFF: no Turn rows created and SSE body is byte-identical" do

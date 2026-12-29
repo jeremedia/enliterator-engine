@@ -255,12 +255,10 @@
   // trace), then an empty sources zone a later task populates. Tool calls show
   // live status (spinner → ✓) so the ~20s Bedrock turns aren't dead air.
 
-  // Per-page-load conversation token: all turns in one page visit group into
-  // one Chat::Conversation on the server when retention is on. Harmless when
-  // retention is off (controller ignores it). Uses crypto.randomUUID when
-  // available (all modern browsers); falls back to a timestamp+random for
-  // older environments.
-  var conversationToken = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : (String(Date.now()) + "-" + Math.random().toString(16).slice(2));
+  // One per page load: all questions of this page are kept as one conversation
+  // when retention is on. The server signs it (Chat::Conversation.new_ticket) and
+  // takes no other. null when retention is off.
+  var conversationTicket = <%= @conversation_ticket.to_json.html_safe %>;
 
   var TOOL_LABELS = {
     collection_overview: "Reading the collection's self-portrait",
@@ -830,7 +828,7 @@
     var body = new FormData();
     body.append("question", q);
     body.append("history", JSON.stringify(history));
-    body.append("conversation_token", conversationToken);
+    if (conversationTicket) body.append("conversation_token", conversationTicket);
     if (fromFollowup) { body.append("from_followup", "1"); fromFollowup = false; }
 
     fetch(streamUrl, { method: "POST", headers: { "X-CSRF-Token": csrf }, body: body })

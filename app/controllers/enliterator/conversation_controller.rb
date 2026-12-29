@@ -15,6 +15,13 @@ module Enliterator
       # v0.78: the count must describe the pool retrieval actually searches — a
       # parent's subtree, distinct (Embedding.in_context). Leaf: unchanged.
       @scope_count = current_context && Enliterator::ContextMembership.subtree_member_count(current_context)
+      if Enliterator.configuration.chat_retention
+        # Lets this page's questions be kept together as one conversation. The ticket is
+        # for one reading of the page: a copy from a cache would join its questions to
+        # an earlier conversation, or to somebody else's.
+        @conversation_ticket = Enliterator::Chat::Conversation.new_ticket
+        no_store
+      end
       # v0.39: replay client — set the id/token to replay when requested + retention on.
       if params[:replay].present? && Enliterator.configuration.chat_retention
         @replay_id = params[:replay]
@@ -45,10 +52,9 @@ module Enliterator
         Enliterator::Chat::Loop.new(agent: agent, sink: sink,
                                     error_detail: Enliterator.configuration.error_detail?).run(params[:question].to_s)
         if captured
-          conv = Enliterator::Chat::Conversation.find_or_create_by(token: params[:conversation_token].presence || SecureRandom.uuid) do |c|
-            c.context = current_context&.key
-            c.source  = "live"
-          end
+          # Without a ticket of ours the question gets a conversation of its own.
+          token = Enliterator::Chat::Conversation.token_in(params[:conversation_token]) || SecureRandom.uuid
+          conv = Enliterator::Chat::Conversation.with_token(token, context: current_context&.key, source: "live")
           Enliterator::Chat::Recorder.record(
             conversation: conv, question: params[:question].to_s, events: captured,
             initial_desk: agent.name,

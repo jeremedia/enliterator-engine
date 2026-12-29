@@ -120,4 +120,31 @@ RSpec.describe Enliterator::Chat::Recorder do
     end.not_to raise_error
     expect(result).to be_nil
   end
+
+  # Real connections and real commits: no wrapping test transaction.
+  describe "two questions at the same moment" do
+    self.use_transactional_tests = false
+
+    let(:conv) { Enliterator::Chat::Conversation.create!(token: SecureRandom.uuid, source: "live") }
+
+    after do
+      Enliterator::Chat::Turn.where(conversation: conv).delete_all
+      Enliterator::Chat::Conversation.where(id: conv.id).delete_all
+    end
+
+    it "are both kept, one after the other" do
+      other = nil
+      conv.with_lock do
+        other = Thread.new do
+          ActiveRecord::Base.connection_pool.with_connection do
+            described_class.record(conversation: Enliterator::Chat::Conversation.find(conv.id), question: "second", events: [])
+          end
+        end
+        sleep 0.5 # long enough for a writer that doesn't wait to take its number
+        conv.turns.create!(ordinal: 1, question: "first", events: [])
+      end
+      expect(other.value).to be_present
+      expect(conv.turns.reload.map { |t| [ t.ordinal, t.question ] }).to eq([ [ 1, "first" ], [ 2, "second" ] ])
+    end
+  end
 end
