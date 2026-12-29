@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
+require "openai"
 
 # A visit counts as succeeded only together with what it wrote. If the writing
 # fails, the visit fails and nothing of it stays; if the process dies, the visit is
@@ -63,6 +64,36 @@ RSpec.describe "A visit succeeds together with its claims" do
       expect(visits.sole.tokens).to include("total_tokens" => 7) # the call was paid for
       expect(widget.enliterator_claims).to be_empty
       expect(widget.last_tended_at(facet: "summary")).to be_nil
+    end
+
+    it "says on the visit what was behind an error that says little itself" do
+      begin
+        begin
+          raise OpenSSL::SSL::SSLError, "certificate verify failed"
+        rescue OpenSSL::SSL::SSLError
+          raise OpenAI::Errors::APIConnectionError.new(url: URI("http://x/"))
+        end
+      rescue StandardError => e
+        behind = e
+      end
+      fail_on_second_claim!(behind)
+      expect { tend! }.to raise_error(OpenAI::Errors::APIConnectionError)
+      expect(visits.sole).to have_attributes(status: "deferred", error: "Connection error. (OpenSSL::SSL::SSLError: certificate verify failed)")
+    end
+
+    it "doesn't say it twice" do
+      behind = begin
+        begin
+          raise "no room"
+        rescue RuntimeError
+          raise ArgumentError, "it failed: no room"
+        end
+      rescue ArgumentError => e
+        e
+      end
+      fail_on_second_claim!(behind)
+      expect { tend! }.to raise_error(ArgumentError)
+      expect(visits.sole.error).to eq("it failed: no room")
     end
 
     it "does not write the discarded claims when the host saves the record afterwards" do
