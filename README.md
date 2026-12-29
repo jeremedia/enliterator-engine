@@ -827,7 +827,8 @@ reader sends ADD. For a key that holds **several**, ADD adds its terms to the st
 list and UPDATE replaces the whole list; readers are told so in the prompt. All entries
 of one answer for a key count together. A model that can't be told, because its `tend`
 takes no `holds_several:`, has its answer for these keys written as if they had no mark,
-and the log says `several_not_told`. A reading never changes a locked claim. A
+and the log says `several_not_told`. If you write an adapter of your own, name `holds_several:`
+in its `tend`: a `**options` doesn't count. A reading never changes a locked claim. A
 person's correction replaces every live claim of the key, locked ones included.
 
 A line inside a `context` block wins over its parents' for the keys it names.

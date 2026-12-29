@@ -161,6 +161,18 @@ RSpec.describe "One value or several (keys_hold)" do
       end
     end
 
+    it "an UPDATE that holds the whole standing list and more is treated like the same ADD" do
+      stand!("terms", %w[a b], confidence: 0.4, status: "draft")
+      answer!("terms", [ "UPDATE", %w[A b c] ])
+      expect(live("terms").sole).to have_attributes(value: %w[a b c], confidence: 0.4, status: "draft")
+    end
+
+    it "an UPDATE that leaves a standing term out is the reader's own list" do
+      stand!("terms", %w[a b], confidence: 0.4, status: "draft")
+      answer!("terms", [ "UPDATE", %w[a c] ])
+      expect(live("terms").sole).to have_attributes(value: %w[a c], confidence: 0.9, status: "verified")
+    end
+
     it "a joined list takes the lower confidence, and is verified only if both were" do
       stand!("terms", %w[a], confidence: 0.7)
       answer!("terms", [ "ADD", "b", 0.95 ])
@@ -443,9 +455,12 @@ RSpec.describe "One value or several (keys_hold)" do
     end
 
     it "passes nothing new to a model the host hands in" do
-      reader = OneOrSeveralReader.new([ entry("ADD", "terms", "a") ])
-      expect(reader).to receive(:tend).with(hash_excluding(:holds_several)).and_call_original
+      # Its own method, not a stand-in: the engine looks at what it takes.
+      reader = Class.new(OneOrSeveralReader) do
+        def tend(holds_several: "not passed", **rest) = super
+      end.new([ entry("ADD", "terms", "a") ])
       widget.tend!(facet: "closed", llm: reader)
+      expect(reader.told).to eq("not passed")
       expect(values("terms")).to eq([ "a" ])
     end
   end

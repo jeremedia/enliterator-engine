@@ -72,7 +72,10 @@ module Enliterator
         # A term that stands already keeps the spelling it has there.
         spelled = old.index_by { |term| same(term) }
         list    = list.map { |term| spelled.fetch(same(term), term) }
-        list.size == old.size && whole.size == old.size ? keep : write(list, terms)
+        return keep if list.size == old.size && whole.size == old.size
+
+        # The whole standing list with more in it is what an ADD would have made.
+        write(list, terms, joined: list.size == whole.size)
       end
 
       def join(values)
