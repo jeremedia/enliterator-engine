@@ -288,6 +288,16 @@ RSpec.describe Enliterator::PassageFinder do
     found "a later share of a list, with spaces",  source: "It rose by 5 %, 10 % and 15 %.", passage: "10 % and 15 %"
   end
 
+  # True, and refused all the same: a lost citation costs less than a wrong one.
+  describe "known, and left as it is" do
+    refused "a sum with its own sign right after a year", source: "By 2025 ~$3 billion will flow.", passage: "~$3 billion will flow"
+    found   "the same after a comma",                     source: "By 2025, ~$3 billion will flow.", passage: "~$3 billion will flow"
+    refused "a number before a minus sign used as a dash", source: "In 2020 − a hard year − sales fell.", passage: "In 2020"
+    found   "the same before a dash",                     source: "In 2020 – a hard year – sales fell.", passage: "In 2020"
+    refused "a number after a minus sign used as a dash",  source: "It was a loss − 5 million − last year.", passage: "5 million"
+    refused "a decimal with its point first after a year", source: "It rose in 1990 .5 percent.", passage: ".5 percent"
+  end
+
   describe "a minus sign" do
     found   "copied as a hyphen",                 source: "It changed by −5 percent.", passage: "by -5 percent", quote: "by −5 percent"
     found   "copied for a hyphen",                source: "It changed by -5 percent.", passage: "by −5 percent", quote: "by -5 percent"

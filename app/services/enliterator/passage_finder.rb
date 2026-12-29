@@ -23,6 +23,11 @@ module Enliterator
   # makes a false one. A sign that belongs to the passage doesn't hide its number:
   # "The rate was 3." does not stand in "The rate was 3.5 percent".
   #
+  # Known, and refused though true: a passage that begins with its own calculating sign
+  # right after a number ("~$3 billion" in "By 2025 ~$3 billion"), a number beside a minus
+  # sign that is used as a dash ("In 2020" in "In 2020 − a hard year"), and ".5 percent"
+  # right after a year. Known, and not seen: a number more than five signs before.
+  #
   # A passage may leave something out, marked with "…": the pieces must stand in
   # order, each at most MAX_GAP characters after the one before.
   #
