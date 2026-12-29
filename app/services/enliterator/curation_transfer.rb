@@ -89,7 +89,10 @@ module Enliterator
     #                     so it needs a human decision (reported)
     def import(path, apply: false)
       payload = JSON.parse(File.read(path))
-      raise ArgumentError, Enliterator.curation_refusal unless Enliterator.curation_writes?
+      unless Enliterator.curation_writes?
+        raise ArgumentError, "#{Enliterator.curation_refusal} If this is the authoring deployment after all (an old import, " \
+                             "a restored backup), say so: rake enliterator:declare_authority NOTE=\"why\", or config.curation_writes = true"
+      end
       raise ArgumentError, "not an #{FORMAT} file" unless [ FORMAT, FORMAT_WITH_RULINGS ].include?(payload["format"])
 
       rows   = []

@@ -233,7 +233,7 @@ RSpec.describe Enliterator::CurationTransfer do
     human!(claim!(w, key: "finding", value: "x"), "supported")
     described_class.export(file)
     Enliterator::LineageEvent.create!(kind: "import", source_label: "source", created_at: Time.current)
-    [ true, false ].each { |apply| expect { described_class.import(file, apply: apply) }.to raise_error(ArgumentError, /copy/) }
+    [ true, false ].each { |apply| expect { described_class.import(file, apply: apply) }.to raise_error(ArgumentError, /copy.*enliterator:declare_authority NOTE=.*curation_writes = true/) }
     Enliterator::LineageEvent.create!(kind: "authority", created_at: Time.current)
     expect(described_class.import(file)[:counts]).to eq("already_present" => 1)
   end
