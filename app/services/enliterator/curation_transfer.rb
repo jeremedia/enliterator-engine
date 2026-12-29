@@ -23,6 +23,10 @@ module Enliterator
   # never replayed onto a successor it never saw. Nothing is guessed: every
   # row lands in exactly one outcome bucket.
   #
+  # Where a person's decision stands here and it isn't the claim that was corrected,
+  # nothing is written, not even the verdict: it was about another claim. The
+  # correction is reported at every run until somebody has settled it.
+  #
   # A person also rules without a verdict: with correct_claim! or adjudicate_absent! on a
   # console, through the charter, or in a host's import. Such rulings travel in the same
   # file. One is made again only where what it replaced still stands, or where nothing
@@ -75,7 +79,8 @@ module Enliterator
     #   attach            verdict re-attached (plain)
     #   attach_correction verdict re-attached + correction/retraction re-minted
     #   correction_held   verdict re-attached; the claim was re-tended here, so
-    #                     the correction needs a human decision (reported)
+    #                     the correction needs a human decision (reported). Or a
+    #                     person has decided here too: reported, nothing written
     #   already_present   an identical human verdict is already here
     #   unmatched         no claim here matches — reported, nothing written
     # and for a ruling without a verdict: already_present, unmatched, or
@@ -84,10 +89,12 @@ module Enliterator
     #                     so it needs a human decision (reported)
     def import(path, apply: false)
       payload = JSON.parse(File.read(path))
+      raise ArgumentError, Enliterator.curation_refusal unless Enliterator.curation_writes?
       raise ArgumentError, "not an #{FORMAT} file" unless [ FORMAT, FORMAT_WITH_RULINGS ].include?(payload["format"])
 
       rows   = []
-      minted = []   # claims this run makes: a later ruling in the file may replace them
+      minted = []   # claims here that decisions in this file have made, now or in an earlier
+                    # run: a later decision in the file may replace them
       Enliterator::Audit.transaction do
         payload["audits"].each { |a| rows << plan_and_apply(a, apply: apply, minted: minted) }
         Array(payload["rulings"]).each { |r| rows << plan_and_rule(r, apply: apply, minted: minted) }
@@ -103,8 +110,10 @@ module Enliterator
 
       { "tendable_type" => claim.tendable_type, "tendable_id" => claim.tendable_id.to_s,
         "key" => claim.key, "value_digest" => value_digest(claim.value),
-        "context_key" => claim.context&.key }
+        "context_key" => claim.context&.key, "created_at" => time_of(claim) }
     end
+
+    def time_of(claim) = claim.created_at.utc.iso8601(6)
 
     def ruling_row(claim)
       { "claim_id" => claim.id, "claim" => fingerprint(claim), "replaced" => replaced_by(claim),
@@ -125,7 +134,7 @@ module Enliterator
 
     # An id alone can mean two claims, once both sides make their own.
     def identity(claim)
-      { "claim_id" => claim.id, "created_at" => claim.created_at.utc.iso8601(6), "value_digest" => value_digest(claim.value) }
+      { "claim_id" => claim.id, "created_at" => time_of(claim), "value_digest" => value_digest(claim.value) }
     end
 
     def plan_and_rule(r, apply:, minted:)
@@ -188,13 +197,19 @@ module Enliterator
       return base.merge(outcome: "unmatched") unless claim
 
       at = Time.iso8601(a["created_at"])
-      if Enliterator::Audit.human.where(claim_id: claim.id, verdict: a["verdict"])
-                       .where(created_at: (at - 1)..(at + 1)).exists?
+      present = Enliterator::Audit.human.where(claim_id: claim.id, verdict: a["verdict"])
+                                  .find_by(created_at: (at - 1)..(at + 1))
+      if present
+        minted << present.corrected_claim_id if present.corrected_claim_id
         return base.merge(outcome: "already_present", claim_id: claim.id)
       end
 
       corr = a["correction"]
       live = claim.superseded_by_id.nil? && claim.status != "superseded"
+      if corr && live && decided_here?(claim, a, minted)
+        return base.merge(outcome: "correction_held", claim_id: claim.id, held_correction: corr)
+      end
+
       outcome =
         if corr.nil? then "attach"
         elsif live then "attach_correction"
@@ -210,6 +225,18 @@ module Enliterator
                                  source: "human", auditor: a["auditor"], corrected_claim: fresh,
                                  created_at: at, updated_at: at)
       row
+    end
+
+    # Does a person's decision stand here that isn't the claim the correction is about?
+    # Older files hold no time; there the id has to do.
+    def decided_here?(claim, audit, minted)
+      made  = audit["claim"]["created_at"]
+      about = lambda do |c|
+        minted.include?(c.id) || (made ? made == time_of(c) : c.id == audit["claim_id"])
+      end
+      Enliterator::Claim.live.where(tendable_type: claim.tendable_type, tendable_id: claim.tendable_id,
+                                    key: claim.key, context_id: claim.context_id)
+                        .any? { |c| c.human_authored? && !about.call(c) }
     end
 
     # Same id and same fingerprint; else the record+key's claim whose value

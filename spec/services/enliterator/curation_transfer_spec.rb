@@ -115,6 +115,129 @@ RSpec.describe Enliterator::CurationTransfer do
     expect(Enliterator::Audit.human.sole.claim_id).to eq(c.id)
   end
 
+  # The correction was decided about one claim. A person's decision that stands here gives
+  # way only if it is that claim.
+  describe "a correction, where a person has decided here" do
+    # On the copy, J's decision was corrected on the review page.
+    def corrected_on_the_copy!
+      told  = w.assert_claim!(key: "finding", value: "A", attributed_to: "human:J")
+      fresh = w.correct_claim!(told, value: "B", note: "K")
+      human!(told, "contradicted", corrected: fresh)
+      described_class.export(file)
+      Enliterator::Audit.human.delete_all
+      told.update_columns(superseded_by_id: nil, status: "verified")
+      fresh.delete
+      told
+    end
+
+    def import! = described_class.import(file, apply: true)
+
+    it "replaces that very decision" do
+      told = corrected_on_the_copy!
+      expect(import![:counts]).to eq("attach_correction" => 1)
+      expect(w.enliterator_claims.live.sole).to have_attributes(value: "B", attributed_to: "human:K")
+      expect(Enliterator::Audit.human.sole.claim_id).to eq(told.id)
+    end
+
+    it "is held if the same value was decided anew, and says so again at the next run" do
+      corrected_on_the_copy!.delete
+      anew = w.assert_claim!(key: "finding", value: "A", attributed_to: "human:J")
+      2.times do
+        out = import!
+        expect(out[:counts]).to eq("correction_held" => 1)
+        expect(out[:rows].sole[:held_correction]).to include("value" => "B", "attributed_to" => "human:K")
+      end
+      expect(w.enliterator_claims.live).to eq([ anew ])
+      expect(Enliterator::Audit.human).to be_empty   # the verdict was about another claim
+    end
+
+    it "is held if that decision has the other claim's number too" do
+      corrected_on_the_copy!.update_columns(created_at: 1.minute.from_now)
+      expect(import![:counts]).to eq("correction_held" => 1)
+    end
+
+    it "is held if another person's decision stands beside the claim" do
+      c = claim!(w, key: "finding", value: "wrong")
+      fresh = w.correct_claim!(c, value: "right")
+      human!(c, "contradicted", corrected: fresh)
+      described_class.export(file)
+      Enliterator::Audit.human.delete_all
+      c.update_columns(superseded_by_id: nil, status: "draft")
+      fresh.delete
+      beside = claim!(w, key: "finding", value: "K's").tap { |x| x.update!(attributed_to: "human:K", locked: true) }
+      expect(import![:counts]).to eq("correction_held" => 1)
+      expect(w.enliterator_claims.live).to contain_exactly(c, beside)
+    end
+
+    it "replaces what an earlier decision of the same copy has made here, in a later run too" do
+      # Home: "wrong". The copy corrects it to B and sends that; then it corrects B to C.
+      c = claim!(w, key: "finding", value: "wrong")
+      b = w.correct_claim!(c, value: "B", note: "K")
+      human!(c, "contradicted", corrected: b)
+      described_class.export(file)
+      once = File.read(file)
+      human!(b, "contradicted", corrected: w.correct_claim!(b, value: "C", note: "K"))
+      described_class.export(file)
+      twice = File.read(file)
+      Enliterator::Audit.human.delete_all
+      w.enliterator_claims.live.sole.then { |last| b.update_columns(superseded_by_id: nil); last.delete }
+      c.update_columns(superseded_by_id: nil, status: "draft")
+      b.delete
+
+      File.write(file, once)
+      expect(import![:counts]).to eq("attach_correction" => 1)
+      File.write(file, twice)
+      expect(import![:counts]).to eq("already_present" => 1, "attach_correction" => 1)
+      expect(w.enliterator_claims.live.map(&:value)).to eq([ "C" ])
+    end
+
+    it "isn't held for a model's claim beside it, or a person's decision in another context" do
+      told = corrected_on_the_copy!
+      claim!(w, key: "finding", value: "read")
+      w.assert_claim!(key: "finding", value: "K's", attributed_to: "human:K", context: Enliterator::Context.create!(key: "c", name: "C"))
+      expect(import![:counts]).to eq("attach_correction" => 1)
+      expect(told.reload.superseded_by.value).to eq("B")
+    end
+
+    it "is held with its verdict if a person has replaced that very claim here" do
+      told = corrected_on_the_copy!
+      w.correct_claim!(told, value: "J's next", note: "J")
+      expect(import![:counts]).to eq("correction_held" => 1)
+      expect(Enliterator::Audit.human.sole).to have_attributes(claim_id: told.id, corrected_claim_id: nil)
+    end
+
+    it "a verdict alone goes to the claim with that value, also a person's" do
+      told = w.assert_claim!(key: "finding", value: "A", attributed_to: "human:J")
+      human!(told, "supported")
+      described_class.export(file)
+      Enliterator::Audit.human.delete_all
+      told.delete
+      anew = w.assert_claim!(key: "finding", value: "A", attributed_to: "human:J")
+      expect(import![:counts]).to eq("attach" => 1, "already_present" => 1)   # the verdict, and J's word itself
+      expect(Enliterator::Audit.human.sole.claim_id).to eq(anew.id)
+    end
+
+    it "goes by the number in a file from before, which holds no time" do
+      told = corrected_on_the_copy!
+      data = JSON.parse(File.read(file))
+      data["audits"].sole["claim"].delete("created_at")
+      File.write(file, JSON.generate(data))
+      expect(described_class.import(file)[:counts]).to eq("attach_correction" => 1)
+      told.delete
+      w.assert_claim!(key: "finding", value: "A", attributed_to: "human:J")
+      expect(import![:counts]).to eq("correction_held" => 1)
+    end
+  end
+
+  it "takes no curation in on a copy, where the next import would drop it" do
+    human!(claim!(w, key: "finding", value: "x"), "supported")
+    described_class.export(file)
+    Enliterator::LineageEvent.create!(kind: "import", source_label: "source", created_at: Time.current)
+    [ true, false ].each { |apply| expect { described_class.import(file, apply: apply) }.to raise_error(ArgumentError, /copy/) }
+    Enliterator::LineageEvent.create!(kind: "authority", created_at: Time.current)
+    expect(described_class.import(file)[:counts]).to eq("already_present" => 1)
+  end
+
   # Rulings a person made without a verdict on the review page.
   describe "rulings without a verdict" do
     let(:context) { Enliterator::Context.create!(key: "c", name: "C") }
@@ -245,6 +368,7 @@ RSpec.describe Enliterator::CurationTransfer do
     # taken back there since, and must not come home as if it were news.
     describe "on a copy" do
       def imported!(at = 1.hour.ago) = Enliterator::LineageEvent.create!(kind: "import", source_label: "source", created_at: at)
+      def at_home! = Enliterator::LineageEvent.delete_all
       def before_that!(*records) = records.each { |r| r.update_columns(created_at: 2.hours.ago) }
 
       it "leaves out what came with the last import: a trip without new decisions gives an empty file" do
@@ -264,7 +388,8 @@ RSpec.describe Enliterator::CurationTransfer do
         before_that!(a, b)
         imported!
         described_class.export(file)                          # the copy
-        again = w.correct_claim!(b, value: "A", note: "J")    # the authoring host
+        at_home!
+        again = w.correct_claim!(b, value: "A", note: "J")
         expect(outcomes).to eq({})
         expect(live).to eq([ again ])
       end
@@ -278,6 +403,7 @@ RSpec.describe Enliterator::CurationTransfer do
         expect(described_class.export(file)).to eq(2)
         Enliterator::Audit.human.delete_all
         undo!(ruling)
+        at_home!
         expect(outcomes).to eq("attach" => 1, "rule" => 1)
         expect(live.map(&:value)).to eq([ "right" ])
       end
@@ -345,6 +471,12 @@ RSpec.describe Enliterator::CurationTransfer do
       ENV["FILE"] = file
       task = Rake::Task["enliterator:import_curation"].tap(&:reenable)
       expect { task.invoke }.to output(/ruling_held .*finding → correct \(held: "right", by human:K\)/).to_stdout
+
+      data = JSON.parse(File.read(file))
+      data["rulings"].sole["ruling"].update("kind" => "retract", "value" => "")
+      File.write(file, JSON.generate(data))
+      task.reenable
+      expect { task.invoke }.to output(/finding → retract \(held: that there is no value, by human:K\)/).to_stdout
     ensure
       ENV.delete("FILE")
     end

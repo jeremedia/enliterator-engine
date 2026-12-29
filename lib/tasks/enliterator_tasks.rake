@@ -350,9 +350,11 @@ namespace :enliterator do
     puts "[enliterator:import_curation] #{apply ? 'APPLIED' : 'DRY RUN (APPLY=1 to write)'}: " \
          "#{out[:counts].map { |k, v| "#{k}=#{v}" }.join(' ')}"
     out[:rows].reject { |r| %w[attach already_present].include?(r[:outcome]) }.each do |r|
+      held = r[:held_correction]
+      what = held && (held["kind"] == "retract" ? "that there is no value" : held["value"].to_json)
       puts "  #{r[:outcome].ljust(18)} #{r[:prod_audit_id] ? "prod audit ##{r[:prod_audit_id]}" : 'prod ruling'} claim ##{r[:prod_claim_id]} " \
            "#{r[:record]} #{r[:key]} → #{r[:verdict]}" \
-           "#{r[:held_correction] ? " (held: #{r[:held_correction]['value'].to_json}, by #{r[:held_correction]['attributed_to']})" : ''}"
+           "#{" (held: #{what}, by #{held['attributed_to']})" if held}"
     end
   end
 
