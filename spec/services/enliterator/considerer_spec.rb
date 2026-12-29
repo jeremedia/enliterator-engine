@@ -41,6 +41,29 @@ RSpec.describe Enliterator::Considerer do
     expect(summary[:auto_mapped]).to eq(1)
   end
 
+  context "where curation is refused" do
+    before { Enliterator.configuration.curation_writes = false }
+
+    it "refuses before the model is asked, and changes nothing" do
+      llm = SlateStubLLM.new([])
+      expect(llm).not_to receive(:decide)
+      expect { described_class.new(llm: llm).consider! }
+        .to raise_error(Enliterator::CurationRefused, /Curation is read-only here/)
+      expect(Enliterator::Suggestion.pending.count).to eq(3)
+      expect(Enliterator::ProposedTerm.count).to eq(0)
+    end
+
+    it "the rake task ends with the reason and an error status" do
+      require "rake"
+      Rails.application.load_tasks unless Rake::Task.task_defined?("enliterator:consider")
+      Rake::Task["enliterator:consider"].reenable
+      expect {
+        expect { Rake::Task["enliterator:consider"].invoke }
+          .to raise_error(SystemExit) { |e| expect(e.status).to eq(1) }
+      }.to output(/Curation is read-only here/).to_stderr
+    end
+  end
+
   it "auto-applies a confident reject" do
     consider_with([ { "proposed_key" => "noise", "decision" => "reject", "rationale" => "junk", "confidence" => 0.9 } ])
     expect(Enliterator::Suggestion.find_by(proposed_key: "noise").status).to eq("rejected")

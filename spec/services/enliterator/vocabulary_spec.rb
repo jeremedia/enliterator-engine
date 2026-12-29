@@ -36,6 +36,27 @@ RSpec.describe Enliterator::Vocabulary do
     expect(described_class.for("summary")["case_studies"]).to eq(Enliterator::Vocabulary::DEFAULT_DESCRIPTION)
   end
 
+  # A person may approve a term against the considerer's advice. The advice then
+  # argues against the very term it would describe.
+  %w[reject map].each do |advice|
+    it "never describes an approved term by the reason to #{advice} it" do
+      Enliterator::Suggestion.create!(tendable: w, facet: "summary", proposed_key: "keywords", rationale: "r", status: "pending")
+      Enliterator::ProposedTerm.refresh!
+      Enliterator::ProposedTerm.find_by!(proposed_key: "keywords")
+        .record_recommendation!(decision: advice, map_to: ("summary" if advice == "map"), rationale: "too narrow", confidence: 0.4)
+      Enliterator::Suggestion.approve_key!("keywords")
+
+      expect(described_class.for("summary")["keywords"]).to eq(Enliterator::Vocabulary::DEFAULT_DESCRIPTION)
+    end
+  end
+
+  it "describes an approved term by the reason to approve it" do
+    Enliterator::Suggestion.create!(tendable: w, facet: "summary", proposed_key: "keywords", rationale: "r", status: "approved")
+    Enliterator::ProposedTerm.create!(proposed_key: "keywords")
+      .record_recommendation!(decision: "approve", rationale: "salient retrieval terms", confidence: 0.9)
+    expect(described_class.for("summary")["keywords"]).to eq("salient retrieval terms")
+  end
+
   it "lets code-defined keys win on a name conflict" do
     Enliterator::Suggestion.create!(tendable: w, facet: "summary", proposed_key: "summary", rationale: "r", status: "approved")
     Enliterator::ProposedTerm.create!(proposed_key: "summary", recommended_rationale: "OVERRIDE")

@@ -501,6 +501,12 @@ module Enliterator
       scopes = Enliterator::Suggestion.pending.distinct.pluck(:context_id)
       return if scopes.empty?
 
+      unless Enliterator.curation_writes?
+        run_warnings << "considerer: skipped, proposed terms wait. #{Enliterator.curation_refusal}"
+        log("considerer: skipped — this deployment takes no curation")
+        return
+      end
+
       if mode == "enqueue"
         run_warnings << "enqueue mode: the considerer saw the queue BEFORE this cycle's tends executed (one-cycle lag)"
       end

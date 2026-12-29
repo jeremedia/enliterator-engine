@@ -435,6 +435,8 @@ namespace :enliterator do
     s = Enliterator::Considerer.new(context: ctx).consider!
     log.call("considered #{s[:considered]}#{ctx ? " in #{Enliterator.log_context(ctx)}" : ''} — auto-mapped #{s[:auto_mapped]}, " \
              "auto-rejected #{s[:auto_rejected]}, #{s[:approves_recommended]} approval(s) recommended, #{s[:held]} held")
+  rescue Enliterator::CurationRefused => e
+    abort "[enliterator:consider] #{e.message}"
   end
 
   # v0.45: build name-authority records — canonical advisor/author names, with

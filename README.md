@@ -594,6 +594,8 @@ A target holding human audit verdicts refuses even a forced replace unless
 One deployment curates (v0.89): on an import target set `config.curation_writes = false` (and
 optionally `config.curation_home = "<where curation happens>"`) — review verdicts, vocabulary and
 suggestion decisions and the MCP `propose_term` / `flag_claim` tools refuse there, and the UI says so.
+The considerer decides nothing there either: a heartbeat skips it and notes that on the ledger, and
+`rake enliterator:consider` ends with the reason.
 Curation already filed on a target goes home with `rake enliterator:export_curation FILE=` (target) →
 `rake enliterator:import_curation FILE= [APPLY=1]` (authoring host; dry run by default): verdicts
 re-attach to the same claims, corrections re-mint where the claim is still live, the rest is reported.
