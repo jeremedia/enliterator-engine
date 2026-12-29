@@ -41,7 +41,8 @@ module Enliterator
     SINGLE_QUOTES = "‘’‚‛′`´"
     DOUBLE_QUOTES = "“”„‟″«»"
     HYPHENS       = "-‐‑\u00AD"
-    DASHES        = "‒–−"
+    DASHES        = "‒–"
+    MINUS         = "−"
     LONG_DASHES   = "—―"
     LIGATURES     = { "ﬀ" => "ff", "ﬁ" => "fi", "ﬂ" => "fl", "ﬃ" => "ffi", "ﬄ" => "ffl", "ﬅ" => "st", "ﬆ" => "st" }.freeze
     INVISIBLE     = "\u00AD\u200B\uFEFF\u0001\u0002\u0003"
@@ -52,6 +53,9 @@ module Enliterator
     # Stands for a long dash, which parts two thoughts. It equals a hyphen when
     # copied, but unlike a hyphen it may stand right beside a passage.
     LONG_DASH   = "\u0003"
+    # What a copied hyphen may stand for. The minus sign stays itself, because it
+    # calculates also where a hyphen with a space would be a dash.
+    ANY_DASH    = "[-#{LONG_DASH}#{MINUS}]"
 
     OMISSION = /\s*(?:\[\.{3}\]|\(\.{3}\)|\.{3,})\s*/
     NUMBER   = /\p{Nd}+(?:[.,]\p{Nd}+)*/
@@ -61,7 +65,7 @@ module Enliterator
     # Signs that join two numbers into one expression ("3/4", "5 – 10", "3 : 4"), with or
     # without spaces, and also stand between a number and a word, where they join nothing.
     # Punctuation set the usual way ("in 1990, 40 people") joins nothing either.
-    JOINS       = [ "[\\/⁄\\-#{LONG_DASH}]", "--" ].freeze
+    JOINS       = [ "[\\/⁄\\-#{LONG_DASH}#{MINUS}]", "--" ].freeze
     PUNCTUATION = "[:.,]"
     # Signs that calculate or estimate. The expression goes on whatever follows them.
     CALCULATES  = "[[\\p{Sm}·^]&&[^⁄]]"
@@ -72,28 +76,35 @@ module Enliterator
     # A lookbehind can't hold "maybe a space", so each spelling is written out.
     NOT_JOINED  = [ *JOINS.flat_map { |sign| [ sign, "#{sign} ", " #{sign}", " #{sign} " ] }, " #{PUNCTUATION} " ]
                   .flat_map { |between| [ between, "#{between}#{MONEY}", "#{between}#{MONEY} " ] }
-                  .flat_map { |between| [ "(?<!\\p{N}#{between})", "(?<!\\p{N}#{UNIT}#{between})" ] }.join
+                  .flat_map { |between| [ "(?<!\\p{N}#{between})", "(?<!\\p{N}#{UNIT}#{between})", "(?<!\\p{N} #{UNIT}#{between})" ] }.join
+
+    # On to the next number of a range: " – 10", "–€ 10".
+    TO_THE_NEXT = " ?(?:#{JOINS.join("|")}) ?(?:#{MONEY} ?)?\\p{N}"
+
+    # A sign of currency hides nothing either: "3 million" is no more in "5 × $3 million"
+    # or "-$3 million" than "$3 million" is. Two hyphens are a typed long dash.
+    SIGNED      = [ "", MONEY, "#{MONEY} " ].flat_map { |money|
+                    [ CALCULATES, "#{CALCULATES} ", "\\A-", "[^-]-" ].map { |sign| "(?<!#{sign}#{money})" }
+                  }.join
 
     # Right before a number: the start, a space, an opening mark, a sign of currency or
     # count, a letter of a script without spaces, a long dash. Never when another number
     # stands directly before that, or before a sign that joins the two.
     NUMBER_BEGINS = "(?<=\\A|[ \"'(\\[{€$£¥#№§]|[\\p{Han}\\p{Hiragana}\\p{Katakana}\\p{Thai}\\p{Lao}\\p{Khmer}\\p{Myanmar}]|#{LONG_DASH}|--)" \
-                    "(?<!\\p{N}[^ ])(?<!-#{MONEY})(?<!#{CALCULATES} )(?<![负負])#{NOT_JOINED}"
+                    "(?<!\\p{N}[^ ])#{SIGNED}(?<![负負])#{NOT_JOINED}"
     # Right after one: the end, a space, a closing mark or long dash, a unit. Not when a
     # number follows the mark, nor a space before a group of three digits, a fraction, a
     # sum, or a sign that joins it to the next number.
-    NUMBER_ENDS   = "(?=\\z| (?!\\p{Nd}{3}(?!\\p{Nd})|\\p{Nd}+[\\/⁄]|\\p{No}|#{CALCULATES}" \
+    NUMBER_ENDS   = "(?=\\z| (?!\\p{Nd}{3}(?!\\p{Nd})|\\p{Nd}+[\\/⁄]|\\p{No}|#{CALCULATES}|#{UNIT}#{TO_THE_NEXT}" \
                     "|(?:#{JOINS.join("|")}|#{PUNCTUATION}) ?(?:#{MONEY} ?)?\\p{N})" \
                     "|[.,;:!?\"')\\]}]++(?!\\p{N})|(?:#{LONG_DASH}|--)(?! ?(?:#{MONEY} ?)?\\p{N})" \
-                    "|#{UNIT}(?!\\p{N}| ?(?:#{JOINS.join("|")}) ?(?:#{MONEY} ?)?\\p{N}))"
+                    "|#{UNIT}(?!\\p{N}|#{TO_THE_NEXT}))"
 
     # The same two for a number with signs of the passage's own on its outer side ("– 5",
     # "3."). They matter only where another number stands beyond those signs. In front that
     # may be a few signs away, or done with ("3, -5"): a lookbehind has a fixed length.
     NO_NUMBER_BEFORE = "(?:#{(0..5).map { |n| "(?<!\\p{N}#{SIGN}{#{n}})" }.join}|(?<=[^ ][.,;:!?\"')\\]}] ))"
     NO_NUMBER_AFTER  = "(?!#{SIGN}*+\\p{N})"
-    # A sum without the minus or the calculating sign in front of it.
-    SUM_BEGINS       = "(?<!\\A-)(?<![^-]-)(?<!#{CALCULATES})(?<!#{CALCULATES} )"
 
     class << self
       def find(source, passage) = new(source).find(passage)
@@ -168,7 +179,7 @@ module Enliterator
           if space?(cluster)
             used += 1 while i + used < clusters.length && space?(clusters[i + used])
             " "
-          elsif (HYPHENS + DASHES + LONG_DASHES).include?(cluster) && (broken = line_end_after(clusters, i))
+          elsif (HYPHENS + DASHES + MINUS + LONG_DASHES).include?(cluster) && (broken = line_end_after(clusters, i))
             used = broken
             HYPHENS.include?(cluster) ? BROKEN_WORD : BROKEN_DASH
           else
@@ -255,7 +266,7 @@ module Enliterator
     end
 
     def body_of(text)
-      tokens = text.scan(/[-#{LONG_DASH}] |./m)
+      tokens = text.scan(/#{ANY_DASH} |./m)
       tokens.each_with_index.map { |a, i|
         # Between two letters the source may have broken the word.
         letters = a.match?(/\A[\p{L}\p{M}]\z/) && tokens[i + 1]&.match?(/\A\p{L}\z/)
@@ -268,7 +279,7 @@ module Enliterator
 
       signs = body_of(lead)
       return signs unless core[0].match?(/\p{N}/)
-      "#{SUM_BEGINS if lead.match?(/\A#{MONEY}/)}(?:#{NO_NUMBER_BEFORE}|(?=#{signs}#{edge_before(core)}))#{signs}"
+      "#{SIGNED if lead.match?(/\A#{MONEY}/)}(?:#{NO_NUMBER_BEFORE}|(?=#{signs}#{edge_before(core)}))#{signs}"
     end
 
     def end_of(core, tail)
@@ -280,8 +291,8 @@ module Enliterator
 
     def token(chars)
       case chars[0]
-      when "-", LONG_DASH           then "(?:[-#{LONG_DASH}]#{chars[1]}|[#{BROKEN_WORD}#{BROKEN_DASH}])"
-      when BROKEN_WORD, BROKEN_DASH then "(?:[#{BROKEN_WORD}#{BROKEN_DASH}]|[-#{LONG_DASH}] ?)"
+      when "-", MINUS, LONG_DASH    then "(?:#{ANY_DASH}#{chars[1]}|[#{BROKEN_WORD}#{BROKEN_DASH}])"
+      when BROKEN_WORD, BROKEN_DASH then "(?:[#{BROKEN_WORD}#{BROKEN_DASH}]|#{ANY_DASH} ?)"
       else Regexp.escape(chars)
       end
     end
@@ -290,7 +301,7 @@ module Enliterator
     # Two hyphens are a typed long dash.
     def edge_before(piece)
       return "" unless piece[0].match?(WORD)
-      return "(?<!#{WORD.source})(?<!#{BROKEN_WORD})(?<!\\A-)(?<![^-]-)" unless piece[0].match?(/\p{N}/)
+      return "(?<!#{WORD.source})(?<!#{BROKEN_WORD})(?<!\\A-)(?<![^-]-)(?<!#{MINUS})" unless piece[0].match?(/\p{N}/)
 
       # The rest of a grouped or mixed number: "500" in "12 500", "1/2" in "5 1/2".
       rest = piece.match?(/\A(?:\p{Nd}{3}(?!\p{Nd})|\p{Nd}+[\/⁄]|\p{No})/)
@@ -302,7 +313,7 @@ module Enliterator
       return "" unless char.match?(WORD)
       return NUMBER_ENDS if char.match?(/\p{N}/)
 
-      "(?!#{WORD.source}|#{BROKEN_WORD}|-#{WORD.source}|'(?!s(?!#{WORD.source}))\\p{L})"
+      "(?!#{WORD.source}|#{BROKEN_WORD}|[-#{MINUS}]#{WORD.source}|'(?!s(?!#{WORD.source}))\\p{L})"
     end
   end
 end

@@ -250,6 +250,53 @@ RSpec.describe Enliterator::PassageFinder do
     found   "a later percentage in that list",              source: "It rose by 5%, 10% and 15%.", passage: "10% and 15%"
   end
 
+  # The closed table: what stands in front of a sum or number the passage begins with.
+  describe "a sign in front that belongs to the sum" do
+    calculating = [ "×", "·", "~", "±", "^", "−" ]
+    in_front    = calculating.product([ "", " " ]).map(&:join) + [ "-", "–" ]
+    in_front.product([ "$", "$ ", "" ]).each do |sign, money|
+      source = "It cost 5 #{sign}#{money}3 million then."
+      after_a_word = "It cost all #{sign}#{money}3 million then."
+      [ "#{money}3 million", "3 million" ].uniq.each do |passage|
+        refused "#{passage.inspect} from #{source.inspect}", source: source, passage: passage
+        refused "#{passage.inspect} from #{after_a_word.inspect}", source: after_a_word, passage: passage
+      end
+    end
+
+    # A hyphen or dash with a space is a dash. Only the minus sign itself calculates there.
+    [ "-", "–", "—" ].product([ "$", "$ ", "" ]).each do |dash, money|
+      source = "It was a loss #{dash} #{money}5 million #{dash} last year."
+      [ "#{money}5 million", "5 million" ].uniq.each { |passage| found "#{passage.inspect} from #{source.inspect}", source: source, passage: passage }
+    end
+
+    [ "It cost $3 million.", "It had a cost: $3 million.", "It cost more ($3 million) then.", "It cost a lot--$3 million.", "It cost a lot—$3 million." ].each do |source|
+      [ "$3 million", "3 million" ].each { |passage| found "#{passage.inspect} from #{source.inspect}", source: source, passage: passage }
+    end
+  end
+
+  describe "a range with a unit on both sides" do
+    [ "5% – 10%", "5 % – 10 %", "5%–10%", "5 %–10 %", "5% - 10%", "5 % − 10 %", "5 € – 10 €" ].each do |range|
+      source = "It rose by #{range} there"
+      first, last = range.split(/ ?[–−-] ?/)
+      [ "It rose by 5", "It rose by #{first}", last, "#{last} there" ].uniq.each do |passage|
+        refused "#{passage.inspect} from #{source.inspect}", source: source, passage: passage
+      end
+      found "the whole of #{range.inspect}", source: source, passage: "It rose by #{range} there"
+    end
+    found "a share with a space before its sign",  source: "It rose by 5 % – a record.", passage: "It rose by 5 %"
+    found "that share without its sign",           source: "It rose by 5 % – a record.", passage: "It rose by 5"
+    found "a later share of a list, with spaces",  source: "It rose by 5 %, 10 % and 15 %.", passage: "10 % and 15 %"
+  end
+
+  describe "a minus sign" do
+    found   "copied as a hyphen",                 source: "It changed by −5 percent.", passage: "by -5 percent", quote: "by −5 percent"
+    found   "copied for a hyphen",                source: "It changed by -5 percent.", passage: "by −5 percent", quote: "by -5 percent"
+    found   "copied as a dash between two words", source: "He left − she stayed.", passage: "He left – she stayed", quote: "He left − she stayed"
+    found   "at a line end",                      source: "from 1990−\n1995 only", passage: "from 1990-1995", quote: "from 1990−\n1995"
+    refused "in a word that is cut",              source: "It is non−compliant now.", passage: "compliant now"
+    refused "in a word cut before it",            source: "It is non−compliant now.", passage: "It is non"
+  end
+
   describe "what counts as the same character" do
     found "text across line breaks and runs of spaces",
           source: "the old\n   town\thall", passage: "the old town hall", quote: "the old\n   town\thall"
