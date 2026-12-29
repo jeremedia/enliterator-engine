@@ -191,6 +191,65 @@ RSpec.describe Enliterator::PassageFinder do
     found   "a thought between two long dashes",    source: "There were 5 – a record – last year", passage: "There were 5"
   end
 
+  # Language models like to end a quotation with a full stop, also where the source goes on.
+  describe "a sign at the edge that belongs to the passage" do
+    # Between two numbers the answer is the same as without the sign (see the table above).
+    # Beside a word the passage shows its sign, so nothing is hidden.
+    cases_with_sign = { "/ ⁄ - – — · × ^ ~ ±" => "----", ": . ," => "---+" }
+                      .flat_map { |row, answers| row.split.map { |sign| [ sign, answers ] } }
+    cases_with_sign.each do |sign, answers|
+      [ "%s", " %s ", " %s", "%s " ].each_with_index do |spelling, i|
+        between = format(spelling, sign)
+        [ [ "It rose to 3#{between}4 of it then",   "It rose to 3#{between.rstrip}", answers[i] ],
+          [ "It rose to 3#{between}4 of it then",   "#{between.lstrip}4 of it then", answers[i] ],
+          [ "It rose to 3#{between}all of it then", "It rose to 3#{between.rstrip}", "+" ],
+          [ "It rose to all#{between}4 of it then", "#{between.lstrip}4 of it then", "+" ] ].each do |source, passage, answer|
+          it "#{answer == "+" ? "finds" : "doesn't find"} #{passage.inspect} in #{source.inspect}" do
+            expect(find(source, passage).present?).to be(answer == "+")
+          end
+        end
+      end
+    end
+
+    refused "a decimal cut after its point",        source: "The rate was 3.5 percent last year.", passage: "The rate was 3."
+    refused "a decimal cut before its point",       source: "The rate was 3.5 percent last year.", passage: ".5 percent"
+    refused "a grouped number cut after its comma", source: "Some 10,000 people came.", passage: "Some 10,"
+    refused "a time cut after its colon",           source: "It began at 12:30 sharp.", passage: "It began at 12:"
+    refused "the end of a range that reads as a minus", source: "It rose by 3 – 5 percent.", passage: "– 5 percent"
+    refused "a cut piece beside an omission",       source: "The rate was 3.5 percent, said the council.", passage: "The rate was 3. … said the council"
+    found   "a number and its full stop",           source: "The rate was 3. In 2019 it rose.", passage: "The rate was 3."
+    found   "the same before a sentence that starts with a number", source: "The rate was 3. 4 people left.", passage: "The rate was 3."
+    found   "a number and its full stop at the end", source: "The rate was 3.", passage: "The rate was 3."
+    found   "a number, its full stop and a quotation mark", source: "She said “it was 3.” Then 4 left.", passage: "“it was 3.”"
+    found   "a decimal with its point first",       source: "It rose by .5 percent.", passage: ".5 percent"
+    found   "an item of a list with its hyphen",    source: "- 5 apples\n- 6 pears", passage: "- 6 pears"
+    found   "a negative number in a list of numbers", source: "It gave 3, -5 percent and 7.", passage: "-5 percent"
+    found   "a number in a bracket after a year",   source: "In 2019 (12 of them) left.", passage: "(12 of them)"
+    found   "a number with a sign the rule doesn't know", source: "It cost 5¢ then.", passage: "It cost 5¢"
+    found   "a number with a footnote mark",        source: "It rose to 5* then.", passage: "It rose to 5*"
+  end
+
+  describe "sums and shares" do
+    refused "a range of sums with a space after the sign",  source: "It rose by 5 – € 10 million", passage: "It rose by 5"
+    refused "the end of that range",                        source: "It rose by 5 – € 10 million", passage: "10 million"
+    refused "that end with its sign",                       source: "It rose by 5 – € 10 million", passage: "€ 10 million"
+    refused "a range over a long dash, with that space",    source: "It rose by 5—€ 10 million", passage: "It rose by 5"
+    refused "a range of percentages",                       source: "It rose by 5% – 10% there", passage: "It rose by 5"
+    refused "that range, with the sign",                    source: "It rose by 5% – 10% there", passage: "It rose by 5%"
+    refused "the end of a range of percentages",            source: "It rose by 5% – 10% there", passage: "10% there"
+    refused "a range of percentages without spaces",        source: "It rose by 5%-10% there", passage: "It rose by 5%"
+    refused "a negative sum without its minus",             source: "It cost -$5 million.", passage: "$5 million"
+    refused "an estimated sum without its sign",            source: "It cost ~$5 million.", passage: "$5 million"
+    refused "the end of a product",                         source: "It cost 5 × $3 million.", passage: "$3 million"
+    found   "a sum after a year",                           source: "In 1990, €5 million went there.", passage: "€5 million"
+    found   "a sum after a long dash",                      source: "It cost a lot—$5 million.", passage: "$5 million"
+    found   "a sum after two hyphens",                      source: "It cost a lot--$5 million.", passage: "$5 million"
+    found   "a bracket after a hyphen",                     source: "The post-(5 of them) era began.", passage: "(5 of them) era"
+    found   "a percentage before a thought",                source: "It rose by 5% – a record.", passage: "It rose by 5%"
+    found   "percentages in a list",                        source: "It rose by 5%, 10% and 15%.", passage: "It rose by 5%"
+    found   "a later percentage in that list",              source: "It rose by 5%, 10% and 15%.", passage: "10% and 15%"
+  end
+
   describe "what counts as the same character" do
     found "text across line breaks and runs of spaces",
           source: "the old\n   town\thall", passage: "the old town hall", quote: "the old\n   town\thall"

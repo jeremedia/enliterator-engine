@@ -20,7 +20,8 @@ module Enliterator
   # "5 percent" not in "-5 percent" or "2.5 percent", "500 people" not in "12 500 people".
   # Beside a number only what is known to end one may stand (NUMBER_BEGINS, NUMBER_ENDS);
   # every other character means "not found". A refusal costs a citation, a wrong find
-  # makes a false one.
+  # makes a false one. A sign that belongs to the passage doesn't hide its number:
+  # "The rate was 3." does not stand in "The rate was 3.5 percent".
   #
   # A passage may leave something out, marked with "…": the pieces must stand in
   # order, each at most MAX_GAP characters after the one before.
@@ -65,10 +66,13 @@ module Enliterator
     # Signs that calculate or estimate. The expression goes on whatever follows them.
     CALCULATES  = "[[\\p{Sm}·^]&&[^⁄]]"
     MONEY       = "[€$£¥]"
+    UNIT        = "[%‰°€$£¥]"
+    SIGN        = "[^\\p{L}\\p{M}\\p{N}]"   # neither letter nor number, spaces included
 
     # A lookbehind can't hold "maybe a space", so each spelling is written out.
     NOT_JOINED  = [ *JOINS.flat_map { |sign| [ sign, "#{sign} ", " #{sign}", " #{sign} " ] }, " #{PUNCTUATION} " ]
-                  .flat_map { |between| [ "(?<!\\p{N}#{between})", "(?<!\\p{N}#{between}#{MONEY})" ] }.join
+                  .flat_map { |between| [ between, "#{between}#{MONEY}", "#{between}#{MONEY} " ] }
+                  .flat_map { |between| [ "(?<!\\p{N}#{between})", "(?<!\\p{N}#{UNIT}#{between})" ] }.join
 
     # Right before a number: the start, a space, an opening mark, a sign of currency or
     # count, a letter of a script without spaces, a long dash. Never when another number
@@ -79,8 +83,17 @@ module Enliterator
     # number follows the mark, nor a space before a group of three digits, a fraction, a
     # sum, or a sign that joins it to the next number.
     NUMBER_ENDS   = "(?=\\z| (?!\\p{Nd}{3}(?!\\p{Nd})|\\p{Nd}+[\\/⁄]|\\p{No}|#{CALCULATES}" \
-                    "|(?:#{JOINS.join("|")}|#{PUNCTUATION}) ?#{MONEY}?\\p{N})" \
-                    "|[.,;:!?\"')\\]}]++(?!\\p{N})|(?:#{LONG_DASH}|--)(?! ?#{MONEY}?\\p{N})|[%‰°€$£¥](?!-?\\p{N}))"
+                    "|(?:#{JOINS.join("|")}|#{PUNCTUATION}) ?(?:#{MONEY} ?)?\\p{N})" \
+                    "|[.,;:!?\"')\\]}]++(?!\\p{N})|(?:#{LONG_DASH}|--)(?! ?(?:#{MONEY} ?)?\\p{N})" \
+                    "|#{UNIT}(?!\\p{N}| ?(?:#{JOINS.join("|")}) ?(?:#{MONEY} ?)?\\p{N}))"
+
+    # The same two for a number with signs of the passage's own on its outer side ("– 5",
+    # "3."). They matter only where another number stands beyond those signs. In front that
+    # may be a few signs away, or done with ("3, -5"): a lookbehind has a fixed length.
+    NO_NUMBER_BEFORE = "(?:#{(0..5).map { |n| "(?<!\\p{N}#{SIGN}{#{n}})" }.join}|(?<=[^ ][.,;:!?\"')\\]}] ))"
+    NO_NUMBER_AFTER  = "(?!#{SIGN}*+\\p{N})"
+    # A sum without the minus or the calculating sign in front of it.
+    SUM_BEGINS       = "(?<!\\A-)(?<![^-]-)(?<!#{CALCULATES})(?<!#{CALCULATES} )"
 
     class << self
       def find(source, passage) = new(source).find(passage)
@@ -234,13 +247,35 @@ module Enliterator
     end
 
     def pattern_for(piece)
-      tokens = piece.scan(/[-#{LONG_DASH}] |./m)
-      body   = tokens.each_cons(2).map { |a, b|
-        # Between two letters the source may have broken the word.
-        a.match?(/\A[\p{L}\p{M}]\z/) && b.match?(/\A\p{L}\z/) ? "#{token(a)}#{BROKEN_WORD}?" : token(a)
-      }.join + token(tokens.last)
+      # The signs at both ends, and what stands between them.
+      lead, core, tail = piece.match(/\A(#{SIGN}*+)(.*?)(#{SIGN}*)\z/m).captures
+      return Regexp.new(body_of(lead)) if core.empty?
 
-      Regexp.new("#{edge_before(piece)}#{body}#{edge_after(piece[-1])}")
+      Regexp.new("#{start_of(lead, core)}#{body_of(core)}#{end_of(core, tail)}")
+    end
+
+    def body_of(text)
+      tokens = text.scan(/[-#{LONG_DASH}] |./m)
+      tokens.each_with_index.map { |a, i|
+        # Between two letters the source may have broken the word.
+        letters = a.match?(/\A[\p{L}\p{M}]\z/) && tokens[i + 1]&.match?(/\A\p{L}\z/)
+        letters ? "#{token(a)}#{BROKEN_WORD}?" : token(a)
+      }.join
+    end
+
+    def start_of(lead, core)
+      return edge_before(core) if lead.empty?
+
+      signs = body_of(lead)
+      return signs unless core[0].match?(/\p{N}/)
+      "#{SUM_BEGINS if lead.match?(/\A#{MONEY}/)}(?:#{NO_NUMBER_BEFORE}|(?=#{signs}#{edge_before(core)}))#{signs}"
+    end
+
+    def end_of(core, tail)
+      return edge_after(core[-1]) if tail.empty?
+
+      signs = body_of(tail)
+      core[-1].match?(/\p{N}/) ? "(?:#{NO_NUMBER_AFTER}|#{NUMBER_ENDS})#{signs}" : signs
     end
 
     def token(chars)
