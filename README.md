@@ -600,7 +600,8 @@ Curation already filed on a target goes home with `rake enliterator:export_curat
 `rake enliterator:import_curation FILE= [APPLY=1]` (authoring host; dry run by default): verdicts
 re-attach to the same claims, corrections re-mint where the claim is still live, the rest is reported.
 People's rulings without a verdict travel in the same file and are made again where what they replaced
-still stands. A file with such rulings needs an engine that knows them on the authoring host too; an older
+still stands. A copy sends only what was decided on it since its last import. Where a person has decided
+on the authoring host too, the ruling is held and listed, for somebody to settle. A file with such rulings needs an engine that knows them on the authoring host too; an older
 one refuses it.
 Since v0.90 the data decides when `curation_writes` is unset: every import records a lineage event
 (the archive's `exported_from`, `config.deployment_label`), and a database whose latest event is an

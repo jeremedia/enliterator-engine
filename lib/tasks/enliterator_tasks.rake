@@ -351,7 +351,8 @@ namespace :enliterator do
          "#{out[:counts].map { |k, v| "#{k}=#{v}" }.join(' ')}"
     out[:rows].reject { |r| %w[attach already_present].include?(r[:outcome]) }.each do |r|
       puts "  #{r[:outcome].ljust(18)} #{r[:prod_audit_id] ? "prod audit ##{r[:prod_audit_id]}" : 'prod ruling'} claim ##{r[:prod_claim_id]} " \
-           "#{r[:record]} #{r[:key]} → #{r[:verdict]}#{r[:held_correction] ? " (correction: #{r[:held_correction]['kind']})" : ''}"
+           "#{r[:record]} #{r[:key]} → #{r[:verdict]}" \
+           "#{r[:held_correction] ? " (held: #{r[:held_correction]['value'].to_json}, by #{r[:held_correction]['attributed_to']})" : ''}"
     end
   end
 

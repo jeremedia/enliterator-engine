@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
+require "rake"
 
 # v0.89 — carry human curation filed on an import target back to the
 # authoring host. Simulated in one database: export, wipe the human audits
@@ -238,6 +239,114 @@ RSpec.describe Enliterator::CurationTransfer do
       expect(JSON.parse(File.read(file))["format"]).to eq("enliterator-curation/2")
       File.write(file, { format: "enliterator-curation/3", audits: [] }.to_json)
       expect { described_class.import(file) }.to raise_error(ArgumentError, /curation/)
+    end
+
+    # What the last import brought was decided on the authoring host. It may have been
+    # taken back there since, and must not come home as if it were news.
+    describe "on a copy" do
+      def imported!(at = 1.hour.ago) = Enliterator::LineageEvent.create!(kind: "import", source_label: "source", created_at: at)
+      def before_that!(*records) = records.each { |r| r.update_columns(created_at: 2.hours.ago) }
+
+      it "leaves out what came with the last import: a trip without new decisions gives an empty file" do
+        c     = claim!(w, key: "finding", value: "wrong")
+        first = w.correct_claim!(c, value: "A", note: "J")
+        told  = w.assert_claim!(key: "origin", value: "x", attributed_to: "human:J")
+        audit = human!(c, "contradicted", corrected: first)
+        before_that!(first, told, audit)
+        expect(described_class.export(file)).to eq(2)
+        imported!
+        expect(described_class.export(file)).to eq(0)
+      end
+
+      it "doesn't bring back a decision that was taken back on the authoring host" do
+        a = w.assert_claim!(key: "finding", value: "A", attributed_to: "human:J")
+        b = w.correct_claim!(a, value: "B", note: "J")
+        before_that!(a, b)
+        imported!
+        described_class.export(file)                          # the copy
+        again = w.correct_claim!(b, value: "A", note: "J")    # the authoring host
+        expect(outcomes).to eq({})
+        expect(live).to eq([ again ])
+      end
+
+      it "still sends what was decided on the copy, over what the import brought" do
+        c = claim!(w, key: "finding", value: "wrong")
+        before_that!(c)
+        imported!
+        human!(c, "supported")
+        ruling = w.correct_claim!(c, value: "right", note: "K")
+        expect(described_class.export(file)).to eq(2)
+        Enliterator::Audit.human.delete_all
+        undo!(ruling)
+        expect(outcomes).to eq("attach" => 1, "rule" => 1)
+        expect(live.map(&:value)).to eq([ "right" ])
+      end
+    end
+
+    describe "where a person has decided here too" do
+      it "holds one if the same value stands by a decision the other side never saw" do
+        a = w.assert_claim!(key: "finding", value: "A", attributed_to: "human:J")
+        b = w.correct_claim!(a, value: "B", note: "J")
+        c = w.correct_claim!(b, value: "C", note: "K")
+        described_class.export(file)
+        undo!(c)
+        again = w.correct_claim!(b.reload, value: "A", note: "J")
+        out = described_class.import(file, apply: true)
+        expect(out[:counts]).to eq("ruling_held" => 1)
+        expect(live).to eq([ again ])
+      end
+
+      it "makes one over the very decision it replaced" do
+        a = w.assert_claim!(key: "finding", value: "A", attributed_to: "human:J")
+        b = w.correct_claim!(a, value: "B", note: "K")
+        described_class.export(file)
+        undo!(b)
+        expect(outcomes).to eq("rule" => 1)
+        expect(live.map(&:value)).to eq([ "B" ])
+      end
+
+      it "holds one if another decision has the same number and value here" do
+        a = w.assert_claim!(key: "finding", value: "A", attributed_to: "human:J")
+        ruling = w.correct_claim!(a, value: "B", note: "K")
+        described_class.export(file)
+        undo!(ruling)
+        a.reload.update_columns(created_at: 1.minute.from_now)   # both sides count on from the same number
+        expect(outcomes).to eq("ruling_held" => 1)
+        expect(live).to eq([ a ])
+      end
+
+      it "makes one over the same value read again by a model" do
+        c = claim!(w, key: "finding", value: "wrong")
+        ruling = w.correct_claim!(c, value: "right")
+        described_class.export(file)
+        undo!(ruling)
+        c.reload.supersede!(claim!(w, key: "finding", value: "wrong"))
+        expect(outcomes).to eq("rule" => 1)
+        expect(live.map(&:value)).to eq([ "right" ])
+      end
+
+      it "holds one if another person's decision stands beside what it replaced" do
+        c = claim!(w, key: "finding", value: "wrong")
+        ruling = w.correct_claim!(c, value: "right")
+        described_class.export(file)
+        undo!(ruling)
+        beside = claim!(w, key: "finding", value: "K's").tap { |x| x.update!(attributed_to: "human:K", locked: true) }
+        expect(outcomes).to eq("ruling_held" => 1)
+        expect(live).to contain_exactly(c, beside)
+      end
+    end
+
+    it "the task says what is held, and whose it is" do
+      Rails.application.load_tasks unless Rake::Task.task_defined?("enliterator:import_curation")
+      ruling = w.assert_claim!(key: "finding", value: "right", attributed_to: "human:K")
+      described_class.export(file)
+      undo!(ruling)
+      claim!(w, key: "finding", value: "read since")
+      ENV["FILE"] = file
+      task = Rake::Task["enliterator:import_curation"].tap(&:reenable)
+      expect { task.invoke }.to output(/ruling_held .*finding → correct \(held: "right", by human:K\)/).to_stdout
+    ensure
+      ENV.delete("FILE")
     end
   end
 end

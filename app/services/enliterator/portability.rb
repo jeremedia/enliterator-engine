@@ -105,6 +105,7 @@ module Enliterator
       conn     = ActiveRecord::Base.connection
       manifest = read_manifest(path)
       assert_compatible!(conn, manifest)
+      started_at = Time.current
       assert_importable!(conn, force: force, discard_audits: discard_audits)
 
       # A host app may cap its Rails connections with a statement_timeout
@@ -124,7 +125,7 @@ module Enliterator
       log "import: note — the first heartbeat here may carry a source_change wave (this host's " \
           "records may genuinely differ from the ones the imported visits read)."
       # v0.90: this database is now a copy — record where it came from.
-      record_import!(manifest)
+      record_import!(manifest, started_at: started_at)
       # v0.86: the import replaced every claim, so the edge indexes are cold.
       warmed = Enliterator::Atlas.warm!.values
       log "import: atlas warm: #{warmed.grep(Numeric).size} context(s), #{warmed.grep(String).size} failed"
@@ -238,16 +239,14 @@ module Enliterator
       # them all, as v0.81 did.
       since = Enliterator::LineageEvent.last_import&.created_at
       human = if counts.key?("enliterator_audits")
-                scope = Enliterator::Audit.human
-                scope = scope.where("created_at > ?", since) if since
-                scope.count
+                Enliterator::CurationTransfer.made_here(Enliterator::Audit.human).count
               else
                 0
               end
       # A person also rules without a verdict: from a console, through the charter, in a
       # host's import. A correction from the review page counts once, as its verdict.
       rulings = counts.key?("enliterator_claims") ? Enliterator::CurationTransfer.unaudited_rulings : Enliterator::Claim.none
-      rulings = rulings.where("enliterator_claims.created_at > ?", since) if since
+      rulings = Enliterator::CurationTransfer.made_here(rulings)
       at_risk = { "human audit verdict(s)" => human, "ruling(s) of a person without a verdict" => rulings.count }
                   .filter_map { |what, n| "#{n} #{what}" if n.positive? }.join(" and ")
       if at_risk.present? && !discard_audits
@@ -265,9 +264,10 @@ module Enliterator
 
     # v0.90: record that this database now holds an imported enliteration. The
     # engine's `import` calls it; a host importing table by table (HSDL's
-    # maintenance task) calls it once the last table is in.
-    def record_import!(manifest)
-      event = Enliterator::LineageEvent.record_import!(manifest)
+    # maintenance task) calls it once the last table is in, with the time it began:
+    # what a person decides here while it loads came after the import, not with it.
+    def record_import!(manifest, started_at: Time.current)
+      event = Enliterator::LineageEvent.record_import!(manifest, started_at)
       log "import: lineage — this deployment is now a copy of #{event.source_label || 'an unlabelled source'}" if event
       event
     end

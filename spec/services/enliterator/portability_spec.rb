@@ -246,6 +246,25 @@ RSpec.describe Enliterator::Portability do
       expect { import! }.to raise_error { |e| expect(e.message).not_to include("ruling") }
     end
 
+    it "counts one made while the last import was still loading" do
+      w = seeded[:widget]
+      allow(described_class).to receive(:import_table).and_wrap_original do |m, path, table, **opts|
+        m.call(path, table, **opts).tap do
+          w.assert_claim!(key: "origin", value: "x", attributed_to: "human:J") if table == "enliterator_claims"
+        end
+      end
+      import!
+      expect(Enliterator::Claim.live.where(key: "origin")).to exist
+      expect { import! }.to raise_error(described_class::TargetCurationAtRisk, /holds 1 ruling/)
+    end
+
+    it "takes a host's own time for the start, when it loads table by table" do
+      start = 3.hours.ago
+      event = described_class.record_import!(described_class.read_manifest(archive), started_at: start)
+      expect(event.created_at).to be_within(1.second).of(start)
+      expect(described_class.record_import!(described_class.read_manifest(archive)).created_at).to be_within(5.seconds).of(Time.current)
+    end
+
     it "doesn't count what came with the last import, what a host asserted, or what no longer stands" do
       w = seeded[:widget]
       described_class.record_import!(described_class.read_manifest(archive))
