@@ -67,6 +67,13 @@ RSpec.describe "Enliterator::Adapters::LLM::Bedrock.auth_lapsed? (v0.41.1)" do
     expect(unavailable?(RuntimeError.new("OpenAI::Errors::APITimeoutError: Request timed out."))).to be true
   end
 
+  it "unavailable? is true for every wording it knew before the pattern was spread over lines" do
+    [ "Model has timed out", "Request Timed Out", "a timeout occurred", "Net::ReadTimeout", "Net::OpenTimeout", "ECONNREFUSED",
+      "ConnectionFailed", "ConnectionReset", "ServiceUnavailable", "HTTP 502", "HTTP 503" ].each do |message|
+      expect(unavailable?(RuntimeError.new(message))).to be(true), message
+    end
+  end
+
   it "unavailable? is true for a read timeout / connection blip" do
     expect(unavailable?(RuntimeError.new("Net::ReadTimeout with #<TCPSocket>"))).to be true
     expect(unavailable?(RuntimeError.new("ServiceUnavailable: 503"))).to be true

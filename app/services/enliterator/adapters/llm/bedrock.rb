@@ -50,8 +50,9 @@ module Enliterator
         # bedrock-scoped (the auth case stays bedrock-scoped via auth_lapsed?).
         # The openai client puts every refused, reset or unresolved connection into one
         # class, APIConnectionError, with nothing but "Connection error." to read. So does
-        # a wrong address: the cycle's warning names how many readings it deferred.
-        TRANSIENT_RX = /APITimeout|Net::(?:Read|Open)Timeout|timed out|\btimeout\b|APIConnectionError|SocketError|
+        # a wrong address: the cycle's warning names how many readings it deferred, and
+        # the visit what was behind the error. (/x ignores plain spaces, hence the \s.)
+        TRANSIENT_RX = /APITimeout|Net::(?:Read|Open)Timeout|timed\sout|\btimeout\b|APIConnectionError|SocketError|
                         ECONN(?:REFUSED|RESET|ABORTED)|E(?:HOST|NET)UNREACH|
                         Connection(?:Failed|Reset)|ServiceUnavailable|\b50[23]\b/ix
 
