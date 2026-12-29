@@ -48,7 +48,13 @@ module Enliterator
         # model-not-found, a bug) stays fatal. A timeout carries no tier marker,
         # but deferring-and-retrying a timeout is safe on any tier, so it is not
         # bedrock-scoped (the auth case stays bedrock-scoped via auth_lapsed?).
-        TRANSIENT_RX = /APITimeout|Net::ReadTimeout|timed out|\btimeout\b|ECONNREFUSED|Connection(?:Failed|Reset)|ServiceUnavailable|\b50[23]\b/i
+        # The openai client puts every refused, reset or unresolved connection into one
+        # class, APIConnectionError, with nothing but "Connection error." to read. So does
+        # a wrong address: the cycle's warning names how many readings it deferred, and
+        # the visit what was behind the error. (/x ignores plain spaces, hence the \s.)
+        TRANSIENT_RX = /APITimeout|Net::(?:Read|Open)Timeout|timed\sout|\btimeout\b|APIConnectionError|SocketError|
+                        ECONN(?:REFUSED|RESET|ABORTED)|E(?:HOST|NET)UNREACH|
+                        Connection(?:Failed|Reset)|ServiceUnavailable|\b50[23]\b/ix
 
         # True when `error` is a transient LLM-availability failure that should
         # defer and resume next beat (an expired token OR a timeout/connection/5xx),

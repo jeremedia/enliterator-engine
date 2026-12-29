@@ -67,6 +67,13 @@ RSpec.describe "Enliterator::Adapters::LLM::Bedrock.auth_lapsed? (v0.41.1)" do
     expect(unavailable?(RuntimeError.new("OpenAI::Errors::APITimeoutError: Request timed out."))).to be true
   end
 
+  it "unavailable? is true for every wording it knew before the pattern was spread over lines" do
+    [ "Model has timed out", "Request Timed Out", "a timeout occurred", "Net::ReadTimeout", "Net::OpenTimeout", "ECONNREFUSED",
+      "ConnectionFailed", "ConnectionReset", "ServiceUnavailable", "HTTP 502", "HTTP 503" ].each do |message|
+      expect(unavailable?(RuntimeError.new(message))).to be(true), message
+    end
+  end
+
   it "unavailable? is true for a read timeout / connection blip" do
     expect(unavailable?(RuntimeError.new("Net::ReadTimeout with #<TCPSocket>"))).to be true
     expect(unavailable?(RuntimeError.new("ServiceUnavailable: 503"))).to be true
@@ -84,5 +91,18 @@ RSpec.describe "Enliterator::Adapters::LLM::Bedrock.auth_lapsed? (v0.41.1)" do
 
   it "auth_lapsed? stays auth-specific — a plain timeout is NOT an auth lapse" do
     expect(lapsed?(RuntimeError.new("OpenAI::Errors::APITimeoutError: Request timed out."))).to be false
+  end
+
+  it "unavailable? is true for what the client raises when there is no connection, and for nothing it raises after one" do
+    require "openai"
+    url = URI("http://x/")
+    expect(unavailable?(OpenAI::Errors::APIConnectionError.new(url: url))).to be true
+    expect(unavailable?(OpenAI::Errors::APITimeoutError.new(url: url))).to be true
+    [ SocketError.new("getaddrinfo: nodename nor servname provided"), Errno::ECONNRESET.new, Errno::EHOSTUNREACH.new, Errno::ENETUNREACH.new ]
+      .each { |error| expect(unavailable?(error)).to be(true), error.class.name }
+    [ OpenAI::Errors::BadRequestError, OpenAI::Errors::AuthenticationError, OpenAI::Errors::NotFoundError ].each do |klass|
+      error = klass.new(url: url, status: 400, headers: {}, body: nil, request: nil, response: nil, message: "no")
+      expect(unavailable?(error)).to be(false), klass.name
+    end
   end
 end

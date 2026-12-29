@@ -1066,13 +1066,23 @@ module Enliterator
         status = Enliterator::Adapters::LLM::Bedrock.unavailable?(error) ? "deferred" : "failed"
         visit.update_columns(
           status:      status,
-          error:       error.message,
+          error:       error_text(error),
           finished_at: Time.current,
           updated_at:  Time.current
         )
         Enliterator::GatewayBudget.note_refusal!(error)
         log_event("fail", visit_id: visit.id, facet: facet, tier: visit.tier,
                           status: status, error: Enliterator.log_message(error))
+      end
+
+      # With what was behind it, where the error doesn't say: "Connection error." alone
+      # can be an outage, a wrong address or a certificate.
+      def error_text(error)
+        cause = error.cause
+        return error.message if cause.nil? || error.message.include?(cause.message)
+        "#{error.message} (#{cause.class}: #{cause.message.truncate(300)})"
+      rescue StandardError
+        error.message   # the visit has to end, whatever the cause can say
       end
 
       def input_refs_for(visit, neighbors:, state:)
