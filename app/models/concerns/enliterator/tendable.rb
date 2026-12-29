@@ -185,6 +185,10 @@ module Enliterator
     # claim it corrects — then supersedes the old one. literacy_state carries
     # the correction into every future tend: the fix feeds back.
     #
+    # For a key the host has marked (Policy#keys_hold) the correction is the answer
+    # for the key: it replaces every live claim in the same context, locked ones
+    # included, and names them all as its origin.
+    #
     # Raises Claim::AlreadySuperseded if a re-tend got there first (the
     # surface should re-check liveness and render the successor instead).
     def correct_claim!(claim, value:, note: nil)
@@ -196,6 +200,11 @@ module Enliterator
                 "claim ##{claim.id} (#{claim.key}) was superseded after examination"
         end
 
+        replaced = [ claim ]
+        if Enliterator::Vocabulary.holding_for(claim.key, context: claim.context)
+          replaced += enliterator_claims.live.where(key: claim.key, context_id: claim.context_id).where.not(id: claim.id).order(:id)
+        end
+
         fresh = enliterator_claims.create!(
           key:           claim.key,
           context_id:    claim.context_id,
@@ -204,9 +213,9 @@ module Enliterator
           status:        "verified",
           visit:         nil,
           attributed_to: note.present? ? "human:#{note}" : "human",
-          derived_from:  [ { "type" => "claim", "id" => claim.id } ]
+          derived_from:  replaced.map { |c| { "type" => "claim", "id" => c.id } }
         )
-        claim.supersede!(fresh)
+        replaced.each { |c| c.supersede!(fresh) }
         fresh
       end
     end

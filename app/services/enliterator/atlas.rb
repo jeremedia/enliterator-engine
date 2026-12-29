@@ -703,8 +703,12 @@ module Enliterator
       end
       claims.each do |c|
         next unless c.key.match?(IDENTIFIER_KEY_RX)
-        next unless c.value.is_a?(String) && c.value.length <= SHORT
-        add.call(c.value, record_node_id(*record_key_for(c, part_parent)))
+        # A list of identifiers counts where the host says the key holds several.
+        values = c.value.is_a?(Array) && Enliterator.staffing.several_somewhere?(c.key) ? c.value : [ c.value ]
+        values.each do |value|
+          next unless value.is_a?(String) && value.length <= SHORT
+          add.call(value, record_node_id(*record_key_for(c, part_parent)))
+        end
       end
       by_record.each_key do |(type, id)|
         title = record_label(labels, type, id)

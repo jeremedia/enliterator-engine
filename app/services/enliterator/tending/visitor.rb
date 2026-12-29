@@ -28,6 +28,9 @@ module Enliterator
       # should invalidate cached interpretation. Stamped onto every Visit.
       PROMPT_VERSION = "v0.1".freeze
 
+      # A list in one claim longer than this is worth a line in the log.
+      LONG_LIST = 100
+
       attr_reader :tendable, :facet, :context, :embedder
 
       def initialize(tendable, facet:, context: nil, llm: nil, embedder: Enliterator.embedder,
@@ -111,11 +114,16 @@ module Enliterator
           neighbors = neighbors_for(adapter)
 
           text = tendable.enliterator_text(facet: facet)   # v0.75: hoisted for the digest stamp
+          # This path passes no vocabulary. Only the keys that hold several are named, if
+          # the host has marked any, because their entries are written by a rule of their own.
+          several = Enliterator::Vocabulary.several_keys_for(nil, context: context)
+          marks   = tell_several?(adapter, several) ? { holds_several: several } : {}
           response = adapter.tend(
             text:      text,
             facet:    facet,
             state:     state,
-            neighbors: neighbors
+            neighbors: neighbors,
+            **marks
           )
           parsed = response.parsed || {}
 
@@ -203,6 +211,8 @@ module Enliterator
         scope_notes = Enliterator::Vocabulary.scope_notes_for(facet, context: context)
         scope_notes = scope_notes_minus_required(scope_notes, required)
 
+        holds_several = Enliterator::Vocabulary.several_keys_for(contract, context: context)
+
         prior_visit   = nil          # the junior visit we escalated from (provenance)
         proposed      = nil          # the junior's proposed claims handed up for review
         step          = 0
@@ -219,7 +229,8 @@ module Enliterator
             contract:          contract,
             required:          required,
             candidates:        candidates,
-            scope_notes:       scope_notes
+            scope_notes:       scope_notes,
+            holds_several:     holds_several
           )
 
           # v0.5: a required key that came back empty forces escalation even when the
@@ -284,7 +295,14 @@ module Enliterator
       def reconcile_locked!(proposed, visit, attributed_to:, tier:, may_verify:)
         recon = { added: [], updated: [], deleted: [], noop: [] }
 
-        proposed.each do |raw|
+        # Keys a host has marked (Policy#keys_hold) are written by their own rule, all
+        # entries of the answer together. Without a mark nothing below changes.
+        marked, unmarked = proposed.partition { |raw| holding_for(raw["key"] || raw[:key]) }
+        marked.group_by { |raw| (raw["key"] || raw[:key]).to_s }.each do |key, entries|
+          write_marked!(key, entries, visit, recon, attributed_to: attributed_to, tier: tier, may_verify: may_verify)
+        end
+
+        unmarked.each do |raw|
           key = raw["key"] || raw[:key]
           next if key.blank?
 
@@ -380,6 +398,45 @@ module Enliterator
         end
 
         recon
+      end
+
+      # Leaves the key with one live claim (old duplicates aside: it works on the locked
+      # one, else the newest, and says that others stand).
+      def write_marked!(key, entries, visit, recon, attributed_to:, tier:, may_verify:)
+        standing, *siblings = tendable.enliterator_claims.live.where(key: key, context_id: context&.id)
+                                      .order(locked: :desc, created_at: :desc, id: :desc).to_a
+        log_event("live_siblings", facet: facet, key: key, tendable: tendable_ref, count: siblings.size + 1) if siblings.any?
+
+        entries = entries.map do |raw|
+          { op: normalize_op(raw["op"] || raw[:op], standing), value: raw.key?("value") ? raw["value"] : raw[:value], raw: raw }
+        end
+        step = KeyAnswer.new(holding_for(key), entries, standing).step
+        step.notes.each { |note| (recon[note] ||= []) << key }
+
+        case step.action
+        when :keep
+          recon[:noop] << key
+        when :retire
+          standing.update!(status: "superseded")
+          recon[:deleted] << key
+        when :write
+          confidences = step.from.map { |e| e[:raw]["confidence"] || e[:raw][:confidence] }
+          statuses    = step.from.zip(confidences).map { |e, c| claim_status(may_verify: may_verify, confidence: c, raw: e[:raw]) }
+          if step.joined
+            confidences << standing.confidence
+            statuses    << standing.status
+          end
+          fresh = create_claim(
+            key: key, value: step.value, confidence: confidences.compact.min, visit: visit,
+            attributed_to: attributed_to, tier: tier, status: statuses.min_by { |status| Enliterator::Claim::STATUSES.index(status) },
+            derived_from: standing ? [ { "type" => "claim", "id" => standing.id } ] : []
+          )
+          standing&.supersede!(fresh)
+          recon[standing ? :updated : :added] << key
+          if step.joined && step.value.size > LONG_LIST
+            log_event("long_list", facet: facet, key: key, tendable: tendable_ref, count: step.value.size)
+          end
+        end
       end
 
       # The tendable's "primary" embedding's nearest corpus NEIGHBORS (excluding
@@ -505,7 +562,7 @@ module Enliterator
       # Run one tending at a tier, recording the Visit (tier, tokens, raw,
       # escalation linkage). Does NOT reconcile — the loop decides which visit
       # writes. Returns [visit, parsed].
-      def run_tier_visit(tier:, step:, escalated_from:, proposed_by_lower:, contract: nil, required: nil, candidates: nil, scope_notes: nil)
+      def run_tier_visit(tier:, step:, escalated_from:, proposed_by_lower:, contract: nil, required: nil, candidates: nil, scope_notes: nil, holds_several: nil)
         adapter = adapter_for(tier)
         log_event("resolve", tier: tier, adapter: adapter.class.name, model_id: adapter.model_id,
                              facet: facet, tendable: tendable_ref, step: step)
@@ -566,6 +623,7 @@ module Enliterator
             required:  required,
             candidates: candidates,
             scope_notes: scope_notes,
+            holds_several: holds_several,
             source_changed: re_derive?
           )
           parsed = response.parsed || {}
@@ -682,11 +740,12 @@ module Enliterator
           # protected from a blank/DELETE supersede even in the satisfied branch
           # (round-6 hazard: DELETE-on-good). An omitted key has nothing to drop.
           # Only the empty entry itself goes, never one with a value beside it. A
-          # DELETE with a value after it is a replacement, and stays.
+          # DELETE with a value after it is a replacement, and stays, unless the key is
+          # marked: then the order of an answer's entries has no meaning.
           last_value     = entries.rindex { |c| supplies_value?(c) }
           visit_supplies = !last_value.nil?
           drop.concat(entries.reject.with_index { |c, i|
-            supplies_value?(c) || (delete_op?(c) && visit_supplies && i < last_value)
+            supplies_value?(c) || (delete_op?(c) && visit_supplies && i < last_value && !holding_for(key))
           })
 
           live_satisfies = live && !blank_value?(live.value)
@@ -846,7 +905,7 @@ module Enliterator
       # to v0.2 even on adapters that DO accept `contract:`. The Gateway accepts both;
       # Null/Bedrock accept `contract:` (and ignore it); per-tier stubs that accept
       # only `tags:` (escalation spec) still work — they're never handed a contract.
-      def tend_with_optional_kwargs(adapter, text:, facet:, state:, neighbors:, tags:, contract:, required: nil, candidates: nil, scope_notes: nil, source_changed: false)
+      def tend_with_optional_kwargs(adapter, text:, facet:, state:, neighbors:, tags:, contract:, required: nil, candidates: nil, scope_notes: nil, source_changed: false, holds_several: nil)
         kwargs = { text: text, facet: facet, state: state, neighbors: neighbors }
         kwargs[:tags]       = tags       if adapter_accepts_kwarg?(adapter, :tags)
         kwargs[:contract]   = contract   if !contract.nil?   && adapter_accepts_kwarg?(adapter, :contract)
@@ -857,7 +916,18 @@ module Enliterator
         # visit or a flag-off host omits the kwarg entirely ⇒ the adapter's default
         # `source_changed: false` ⇒ byte-identical prompt.
         kwargs[:source_changed] = true   if source_changed  && adapter_accepts_kwarg?(adapter, :source_changed)
+        kwargs[:holds_several] = holds_several if tell_several?(adapter, holds_several)
         adapter.tend(**kwargs)
+      end
+
+      # Can this reader be told which keys hold several values? One that can't knows only
+      # the general rule and would replace a list by its one new term. So for its answer
+      # those keys are written as if they had no mark (holding_for).
+      def tell_several?(adapter, keys)
+        told = keys.present? && adapter_accepts_kwarg?(adapter, :holds_several)
+        @several_untold = keys.present? && !told
+        log_event("several_not_told", facet: facet, tendable: tendable_ref, adapter: adapter.class.name, keys: keys.size) if @several_untold
+        told
       end
 
       def adapter_accepts_kwarg?(adapter, name)
@@ -1202,6 +1272,13 @@ module Enliterator
               "#{facet.inspect}: the input is ~#{policy.estimated_tokens(text)} tokens and the " \
               "largest cap in its ladder admits #{largest}. Raise the cap, add a larger tier to " \
               "the ladder, or read the record in parts (Tending::Reading)."
+      end
+
+      # Is the key marked, and how? A key that holds several counts as unmarked while the
+      # reader could not be told (tell_several?).
+      def holding_for(key)
+        holding = Enliterator::Vocabulary.holding_for(key, context: context)
+        holding unless holding == :several && @several_untold
       end
 
       def live_claim_for(key)

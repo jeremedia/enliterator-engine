@@ -64,9 +64,9 @@ module Enliterator
         # the original system text.
         #
         # @return [Enliterator::Adapters::LLM::Base::Result]
-        def tend(text:, facet:, state:, neighbors:, tags: [], contract: nil, required: nil, candidates: nil, scope_notes: nil, source_changed: false)
+        def tend(text:, facet:, state:, neighbors:, tags: [], contract: nil, required: nil, candidates: nil, scope_notes: nil, source_changed: false, holds_several: nil)
           messages = [
-            { role: "system", content: system_for(contract, required: required, candidates: candidates, scope_notes: scope_notes, source_changed: source_changed) },
+            { role: "system", content: system_for(contract, required: required, candidates: candidates, scope_notes: scope_notes, source_changed: source_changed, holds_several: holds_several) },
             {
               role: "user",
               content: build_user(text: text, facet: facet, state: state, neighbors: neighbors)

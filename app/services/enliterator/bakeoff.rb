@@ -210,6 +210,8 @@ module Enliterator
       # reader gets would measure a different task than production runs.
       notes = Enliterator::Vocabulary.scope_notes_for(@facet, context: @context)
       kwargs[:scope_notes] = notes if notes.present? && accepts?(adapter, :scope_notes)
+      several = Enliterator::Vocabulary.several_keys_for(contract, context: @context)
+      kwargs[:holds_several] = several if several && accepts?(adapter, :holds_several)
       # The required-terms instruction is part of the job. Measuring coverage
       # without it would score readers on an obligation they were never given.
       # v0.73: per-record — adjudicated keys are not part of this record's job.

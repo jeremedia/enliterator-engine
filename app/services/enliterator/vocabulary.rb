@@ -49,6 +49,20 @@ module Enliterator
       Enliterator.staffing.scope_notes_for(facet, path: context&.path_keys)
     end
 
+    # Does a key hold :one value or :several? nil without a mark (Policy#keys_hold).
+    def holding_for(key, context: nil)
+      Enliterator.staffing.holding_for(key, path: context&.path_keys)
+    end
+
+    # The keys a reader has to be told hold several: those of its vocabulary, or all
+    # of them when the facet is open. nil (not []) when there are none, so that the
+    # argument is left out and the prompt stays as it was.
+    def several_keys_for(contract, context: nil)
+      keys = Enliterator.staffing.several_keys(path: context&.path_keys)
+      keys &= contract.keys.map(&:to_s) if contract.present?
+      keys.presence
+    end
+
     # Terms a curator AUTHORIZED for this facet — visible from `context` (its
     # own + ancestors + root NULL) — with a description: the considerer's reason
     # where it argued for the term, else a default. {} when none. A reason to

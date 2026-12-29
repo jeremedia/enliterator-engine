@@ -861,6 +861,37 @@ instrument cannot silently diverge on what a term means. A `required` term
 cannot carry a precondition (contradictory instructions — rejected at
 registration, backstopped at resolution).
 
+### One value or several (`keys_hold`)
+
+A claim key has one live claim per record and context. If it holds several values,
+that claim holds a list. A host says which keys do, in one line for all facets:
+
+```ruby
+Enliterator::Staffing::Policy.new do
+  # ...
+  keys_hold default: :one, several: %w[index_terms cited_works]
+end
+```
+
+For a key that holds **one** value, a new value replaces the old claim, also when the
+reader sends ADD. For a key that holds **several**, ADD adds its terms to the standing
+list and UPDATE replaces the whole list; readers are told so in the prompt. A list
+that grows takes the lower confidence and status of the two claims, so a verified list can
+become a draft again. All entries
+of one answer for a key count together. A model that can't be told, because its `tend`
+takes no `holds_several:`, has its answer for these keys written as if they had no mark,
+and the log says `several_not_told`. If you write an adapter of your own, name `holds_several:`
+in its `tend`: a `**options` doesn't count. A reading never changes a locked claim. A
+person's correction replaces every live claim of the key, locked ones included.
+
+A line inside a `context` block wins over its parents' for the keys it names.
+`default:` covers the keys that no line names, and can only be `:one`. **Without the
+line, prompts and claims are exactly as before**, and a reader that sends ADD for a key
+that has a claim leaves two live ones.
+
+Duplicates from before are not cleared by a reading. It works on the locked claim, else
+the newest, and logs `live_siblings`.
+
 ### Verdicts carry their evidence (v0.87)
 
 `config.audit_evidence = true` makes the examiner quote the source passage that decides each verdict.
