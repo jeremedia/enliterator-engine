@@ -205,4 +205,74 @@ RSpec.describe Enliterator::Portability do
       expect { described_class.import(archive, force: true) }.not_to raise_error
     end
   end
+
+  # A person can also rule without a verdict on the review page: from a console, through
+  # the charter, or in a host's own import. A replace would drop that just the same.
+  describe "a person's rulings on the target that no verdict stands for" do
+    let(:seeded) { seed! }
+
+    def import!(**opts) = described_class.import(archive, force: true, **opts)
+
+    before do
+      seeded
+      described_class.export(archive)
+    end
+
+    {
+      "a correction"               => ->(w, c) { w.correct_claim!(c, value: "a person's") },
+      "a ruling that there's none" => ->(w, c) { w.adjudicate_absent!(c, key: c.key) },
+      "a person's assertion"       => ->(w, _) { w.assert_claim!(key: "origin", value: "x", attributed_to: "human:J") }
+    }.each do |what, rule|
+      it "refuses over #{what}, by count, and touches nothing" do
+        ruling = rule.call(seeded[:widget], seeded[:claim])
+        expect { import! }.to raise_error(described_class::TargetCurationAtRisk, /holds 1 ruling.*export_curation/m)
+        expect(ruling.reload).to be_present
+      end
+    end
+
+    it "proceeds when the loss is a decision, and says how much it was" do
+      seeded[:widget].correct_claim!(seeded[:claim], value: "a person's")
+      logged = []
+      allow(described_class).to receive(:log) { |m| logged << m }
+      import!(discard_audits: true)
+      expect(Enliterator::Claim.where("attributed_to LIKE 'human%'")).to be_empty
+      expect(logged.grep(/discarding.*1 ruling/).size).to eq(1)
+    end
+
+    it "counts a correction from the review page once, as a verdict" do
+      fresh = seeded[:widget].correct_claim!(seeded[:claim], value: "a person's")
+      Enliterator::Audit.create!(claim: seeded[:claim], verdict: "contradicted", source: "human", corrected_claim: fresh)
+      expect { import! }.to raise_error(described_class::TargetCurationAtRisk, /holds 1 human audit verdict/)
+      expect { import! }.to raise_error { |e| expect(e.message).not_to include("ruling") }
+    end
+
+    it "counts one made while the last import was still loading" do
+      w = seeded[:widget]
+      allow(described_class).to receive(:import_table).and_wrap_original do |m, path, table, **opts|
+        m.call(path, table, **opts).tap do
+          w.assert_claim!(key: "origin", value: "x", attributed_to: "human:J") if table == "enliterator_claims"
+        end
+      end
+      import!
+      expect(Enliterator::Claim.live.where(key: "origin")).to exist
+      expect { import! }.to raise_error(described_class::TargetCurationAtRisk, /holds 1 ruling/)
+    end
+
+    it "takes a host's own time for the start, when it loads table by table" do
+      start = 3.hours.ago
+      event = described_class.record_import!(described_class.read_manifest(archive), started_at: start)
+      expect(event.created_at).to be_within(1.second).of(start)
+      expect(described_class.record_import!(described_class.read_manifest(archive)).created_at).to be_within(5.seconds).of(Time.current)
+    end
+
+    it "doesn't count what came with the last import, what a host asserted, or what no longer stands" do
+      w = seeded[:widget]
+      described_class.record_import!(described_class.read_manifest(archive))
+      w.assert_claim!(key: "a", value: "x", attributed_to: "host")
+      w.assert_claim!(key: "b", value: "x", attributed_to: "humanities-import")
+      w.assert_claim!(key: "c", value: "x", attributed_to: "human:J").update!(status: "superseded")
+      w.assert_claim!(key: "d", value: "x", attributed_to: "human:J").update_columns(created_at: 2.days.ago)
+      expect { import! }.not_to raise_error
+    end
+  end
 end

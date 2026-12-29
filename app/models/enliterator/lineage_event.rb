@@ -25,12 +25,12 @@ module Enliterator
       # Is this database a copy — its latest lineage event an import?
       def copy? = latest&.kind == "import"
 
-      def record_import!(manifest)
+      def record_import!(manifest, started_at = Time.current)
         return nil unless available?
 
         exported = manifest["generated_at"].presence && (Time.iso8601(manifest["generated_at"]) rescue nil)
         create!(kind: "import", source_label: manifest["exported_from"].presence || manifest["host"],
-                source_exported_at: exported, created_at: Time.current)
+                source_exported_at: exported, created_at: started_at)
       end
 
       def declare_authority!(note: nil)

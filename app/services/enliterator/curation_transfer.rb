@@ -22,13 +22,30 @@ module Enliterator
   # true of that claim) and the correction is REPORTED for a human decision —
   # never replayed onto a successor it never saw. Nothing is guessed: every
   # row lands in exactly one outcome bucket.
+  #
+  # Where a person's decision stands here and it isn't the claim that was corrected,
+  # nothing is written, not even the verdict: it was about another claim. The
+  # correction is reported at every run until somebody has settled it.
+  #
+  # A person also rules without a verdict: with correct_claim! or adjudicate_absent! on a
+  # console, through the charter, or in a host's import. Such rulings travel in the same
+  # file. One is made again only where what it replaced still stands, or where nothing
+  # stood and nothing does; otherwise it is reported and held. A person's decision that
+  # stands here gives way only if the ruling replaced that very decision: the same value
+  # decided anew is a disagreement, and a person settles it.
+  #
+  # A copy sends only what was decided on it, since its last import. What the import
+  # brought was decided here, and may have been taken back since.
   module CurationTransfer
     FORMAT = "enliterator-curation/1"
+    # With rulings in it. An engine that knows only /1 refuses the file; it would not
+    # have mentioned them.
+    FORMAT_WITH_RULINGS = "enliterator-curation/2"
 
     module_function
 
     def export(path)
-      audits = Enliterator::Audit.human.includes(:claim, :corrected_claim).order(:created_at).map do |a|
+      audits = made_here(Enliterator::Audit.human).includes(:claim, :corrected_claim).order(:created_at).map do |a|
         {
           "id" => a.id, "claim_id" => a.claim_id, "verdict" => a.verdict, "rationale" => a.rationale,
           "auditor" => a.auditor, "created_at" => a.created_at.utc.iso8601(6),
@@ -36,25 +53,54 @@ module Enliterator
           "correction" => correction_of(a)
         }
       end
-      payload = { "format" => FORMAT, "exported_at" => Time.current.utc.iso8601, "audits" => audits }
+      rulings = made_here(unaudited_rulings).includes(:context).order(:created_at, :id).map { |c| ruling_row(c) }
+      payload = { "format" => rulings.any? ? FORMAT_WITH_RULINGS : FORMAT,
+                  "exported_at" => Time.current.utc.iso8601, "audits" => audits }
+      payload["rulings"] = rulings if rulings.any?
       File.write(path, JSON.pretty_generate(payload))
-      audits.size
+      audits.size + rulings.size
+    end
+
+    # Of these audits or claims, those made since this database's last import. All of
+    # them where nothing was ever imported.
+    def made_here(scope)
+      since = Enliterator::LineageEvent.last_import&.created_at
+      since ? scope.where(scope.klass.arel_table[:created_at].gt(since)) : scope
+    end
+
+    # Rulings that stand and that no verdict accounts for.
+    def unaudited_rulings
+      Enliterator::Claim.rulings.where.not(
+        id: Enliterator::Audit.human.where.not(corrected_claim_id: nil).select(:corrected_claim_id)
+      )
     end
 
     # Returns { counts:, rows: } — rows carry one outcome each:
     #   attach            verdict re-attached (plain)
     #   attach_correction verdict re-attached + correction/retraction re-minted
     #   correction_held   verdict re-attached; the claim was re-tended here, so
-    #                     the correction needs a human decision (reported)
+    #                     the correction needs a human decision (reported). Or a
+    #                     person has decided here too: reported, nothing written
     #   already_present   an identical human verdict is already here
     #   unmatched         no claim here matches — reported, nothing written
+    # and for a ruling without a verdict: already_present, unmatched, or
+    #   rule              the ruling is made here
+    #   ruling_held       something else stands here by now, or nothing does any more,
+    #                     so it needs a human decision (reported)
     def import(path, apply: false)
       payload = JSON.parse(File.read(path))
-      raise ArgumentError, "not an #{FORMAT} file" unless payload["format"] == FORMAT
+      unless Enliterator.curation_writes?
+        raise ArgumentError, "#{Enliterator.curation_refusal} If this is the authoring deployment after all (an old import, " \
+                             "a restored backup), say so: rake enliterator:declare_authority NOTE=\"why\", or config.curation_writes = true"
+      end
+      raise ArgumentError, "not an #{FORMAT} file" unless [ FORMAT, FORMAT_WITH_RULINGS ].include?(payload["format"])
 
-      rows = []
+      rows   = []
+      minted = []   # claims here that decisions in this file have made, now or in an earlier
+                    # run: a later decision in the file may replace them
       Enliterator::Audit.transaction do
-        payload["audits"].each { |a| rows << plan_and_apply(a, apply: apply) }
+        payload["audits"].each { |a| rows << plan_and_apply(a, apply: apply, minted: minted) }
+        Array(payload["rulings"]).each { |r| rows << plan_and_rule(r, apply: apply, minted: minted) }
         raise ActiveRecord::Rollback unless apply
       end
       { counts: rows.map { |r| r[:outcome] }.tally, rows: rows }
@@ -67,8 +113,74 @@ module Enliterator
 
       { "tendable_type" => claim.tendable_type, "tendable_id" => claim.tendable_id.to_s,
         "key" => claim.key, "value_digest" => value_digest(claim.value),
-        "context_key" => claim.context&.key }
+        "context_key" => claim.context&.key, "created_at" => time_of(claim) }
     end
+
+    def time_of(claim) = claim.created_at.utc.iso8601(6)
+
+    def ruling_row(claim)
+      { "claim_id" => claim.id, "claim" => fingerprint(claim), "replaced" => replaced_by(claim),
+        "ruling" => { "kind" => Enliterator::Claim.blank_value?(claim.value) ? "retract" : "correct",
+                      "value" => claim.value, "attributed_to" => claim.attributed_to } }
+    end
+
+    # The claims that stood before it, back to the first: a later ruling also covers what
+    # an earlier one replaced.
+    def replaced_by(claim)
+      found, ids = [], [ claim.id ]
+      while (before = Enliterator::Claim.where(superseded_by_id: ids).to_a).any?
+        found.concat(before.map { |c| identity(c) })
+        ids = before.map(&:id)
+      end
+      found
+    end
+
+    # An id alone can mean two claims, once both sides make their own.
+    def identity(claim)
+      { "claim_id" => claim.id, "created_at" => time_of(claim), "value_digest" => value_digest(claim.value) }
+    end
+
+    def plan_and_rule(r, apply:, minted:)
+      fp, ruling = r["claim"], r["ruling"]
+      row = { prod_claim_id: r["claim_id"], key: fp["key"], verdict: ruling["kind"],
+              record: "#{fp['tendable_type']}/#{fp['tendable_id']}" }
+      klass   = fp["tendable_type"].safe_constantize
+      record  = klass && klass.find_by(klass.primary_key => fp["tendable_id"])
+      context = fp["context_key"] && Enliterator::Context.find_by(key: fp["context_key"])
+      return row.merge(outcome: "unmatched") if record.nil? || (fp["context_key"] && context.nil?)
+
+      standing = record.enliterator_claims.live.where(key: fp["key"], context_id: context&.id).order(id: :desc).to_a
+      if standing.any? { |c| c.human_authored? && value_digest(c.value) == fp["value_digest"] }
+        return row.merge(outcome: "already_present")
+      end
+
+      # A model's claim may have been read again, so its value is enough.
+      replaced = lambda do |c|
+        next r["replaced"].any? { |old| old["value_digest"] == value_digest(c.value) } unless c.human_authored?
+        minted.include?(c.id) || r["replaced"].include?(identity(c))
+      end
+      wrong   = standing.find(&replaced)
+      decided = standing.any? { |c| c.human_authored? && !replaced.call(c) }
+      if decided || (wrong.nil? && (standing.any? || r["replaced"].any?))
+        return row.merge(outcome: "ruling_held", held_correction: ruling)
+      end
+
+      minted << rule!(record, fp["key"], context, wrong, ruling).id if apply
+      row.merge(outcome: "rule", claim_id: wrong&.id)
+    end
+
+    def rule!(record, key, context, wrong, ruling)
+      note = person_note(ruling)
+      if ruling["kind"] == "retract" && !wrong&.locked
+        record.adjudicate_absent!(wrong, key: key, context: context, note: note)
+      elsif wrong
+        record.correct_claim!(wrong, value: ruling["value"], note: note)
+      else
+        record.assert_claim!(key: key, value: ruling["value"], context: context, attributed_to: ruling["attributed_to"])
+      end
+    end
+
+    def person_note(corr) = corr["attributed_to"].to_s.delete_prefix("human").delete_prefix(":").presence
 
     def value_digest(value) = Digest::MD5.hexdigest(JSON.generate(value))
 
@@ -80,7 +192,7 @@ module Enliterator
         "value" => fresh.value, "attributed_to" => fresh.attributed_to }
     end
 
-    def plan_and_apply(a, apply:)
+    def plan_and_apply(a, apply:, minted:)
       fp    = a["claim"] || {}
       claim = match_claim(a["claim_id"], fp)
       base  = { prod_audit_id: a["id"], prod_claim_id: a["claim_id"], key: fp["key"],
@@ -88,13 +200,19 @@ module Enliterator
       return base.merge(outcome: "unmatched") unless claim
 
       at = Time.iso8601(a["created_at"])
-      if Enliterator::Audit.human.where(claim_id: claim.id, verdict: a["verdict"])
-                       .where(created_at: (at - 1)..(at + 1)).exists?
+      present = Enliterator::Audit.human.where(claim_id: claim.id, verdict: a["verdict"])
+                                  .find_by(created_at: (at - 1)..(at + 1))
+      if present
+        minted << present.corrected_claim_id if present.corrected_claim_id
         return base.merge(outcome: "already_present", claim_id: claim.id)
       end
 
       corr = a["correction"]
       live = claim.superseded_by_id.nil? && claim.status != "superseded"
+      if corr && live && decided_here?(claim, a, minted)
+        return base.merge(outcome: "correction_held", claim_id: claim.id, held_correction: corr)
+      end
+
       outcome =
         if corr.nil? then "attach"
         elsif live then "attach_correction"
@@ -105,10 +223,23 @@ module Enliterator
       return row unless apply
 
       fresh = replay_correction(claim, corr) if outcome == "attach_correction"
+      minted << fresh.id if fresh
       Enliterator::Audit.create!(claim: claim, verdict: a["verdict"], rationale: a["rationale"],
                                  source: "human", auditor: a["auditor"], corrected_claim: fresh,
                                  created_at: at, updated_at: at)
       row
+    end
+
+    # Does a person's decision stand here that isn't the claim the correction is about?
+    # Older files hold no time; there the id has to do.
+    def decided_here?(claim, audit, minted)
+      made  = audit["claim"]["created_at"]
+      about = lambda do |c|
+        minted.include?(c.id) || (made ? made == time_of(c) : c.id == audit["claim_id"])
+      end
+      Enliterator::Claim.live.where(tendable_type: claim.tendable_type, tendable_id: claim.tendable_id,
+                                    key: claim.key, context_id: claim.context_id)
+                        .any? { |c| c.human_authored? && !about.call(c) }
     end
 
     # Same id and same fingerprint; else the record+key's claim whose value
@@ -128,7 +259,7 @@ module Enliterator
     end
 
     def replay_correction(claim, corr)
-      note = corr["attributed_to"].to_s.delete_prefix("human").delete_prefix(":").presence
+      note = person_note(corr)
       if corr["kind"] == "retract"
         claim.tendable.adjudicate_absent!(claim, key: claim.key, context: claim.context, note: note)
       else
