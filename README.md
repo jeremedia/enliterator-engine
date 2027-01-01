@@ -1143,7 +1143,7 @@ A spent budget (the proxy's `422 BudgetExceededError`) opens a circuit at the ad
 seam: calls are refused locally for `GatewayBudget::PROBE_INTERVAL` (6 h, a `Rails.cache`
 marker, so use a shared store such as solid_cache), then one call goes out as the probe.
 `config.on_gateway_blocked = ->(message) { ... }` is told at the first refusal and at each refused
-probe. `config.on_gateway_recovered = ->(message) { ... }` is told once, when a call succeeds again.
+probe. `config.on_gateway_recovered = ->(message) { ... }` is told once, when a call with the refused key succeeds again.
 If your alerts are kept one per condition, close the alert there, or note on it that it can be closed.
 Left open, it may only be bumped the next time, and nobody hears of it. This second message needs a shared store. After the budget
 is raised or has reset, close the circuit by hand: `bin/rails enliterator:gateway_budget:clear`

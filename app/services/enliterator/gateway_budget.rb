@@ -63,8 +63,9 @@ module Enliterator
     # store gets only the visit-based half (below).
     MARK_KEY     = "enliterator:gateway_budget:refused"
     ANNOUNCE_KEY = "enliterator:gateway_budget:announced"
-    # When the standing refusal began. Unlike the marker it doesn't lapse with the
-    # probe, and clear! leaves it: only a call that succeeds ends it.
+    # When a key's standing refusal began, per key (key_mark). Unlike the marker it
+    # doesn't lapse with the probe, and clear! leaves it: only a call with the same
+    # key that succeeds ends it.
     SINCE_KEY    = "enliterator:gateway_budget:since"
 
     # Raised locally, before any network call, while the circuit is open. Its
@@ -131,7 +132,6 @@ module Enliterator
       return false unless exhausted?(error)
       return true if error.is_a?(Blocked)   # our own local refusal must not extend the marker or re-announce
       cache&.write(MARK_KEY, Time.current.iso8601, expires_in: PROBE_INTERVAL)
-      cache&.write(SINCE_KEY, Time.current.iso8601, unless_exist: true)
       announce!(error)
       true
     rescue StandardError => e
@@ -139,13 +139,26 @@ module Enliterator
       false
     end
 
-    # A call has succeeded: if a refusal stood, it is over. Said once (the process that
+    # Tells keys apart without keeping one: a short digest of address and key.
+    def key_mark(base_url, api_key)
+      Digest::SHA256.hexdigest("enliterator gateway budget\n#{base_url.to_s.chomp('/')}\n#{api_key}").first(12)
+    end
+
+    # The Guard says which key was refused; a refusal noted elsewhere was noted here first.
+    def note_since!(key)
+      cache&.write("#{SINCE_KEY}:#{key}", Time.current.iso8601, unless_exist: true) if key
+    rescue StandardError => e
+      Enliterator.logger&.error("[enliterator] note_since! failed: #{e.class}: #{Enliterator.log_message(e)}")
+    end
+
+    # A call with this key has succeeded: if its refusal stood, it is over. A call with
+    # another key proves nothing. Said once (the process that
     # deletes the key says it). While the marker is set nothing is sent, so a success
     # then belongs to a call that was already under way and proves nothing.
     # Without a usable cache nobody knows that a refusal stood, and nothing is said.
-    def note_success!
-      since = cache&.read(SINCE_KEY)
-      return if since.nil? || marked? || !cache.delete(SINCE_KEY)
+    def note_success!(key)
+      since = key && cache&.read("#{SINCE_KEY}:#{key}")
+      return if since.nil? || marked? || !cache.delete("#{SINCE_KEY}:#{key}")
 
       began = Time.iso8601(since.to_s)
       days  = ((Time.current - began) / 1.day).round(1)
@@ -180,10 +193,10 @@ module Enliterator
     # TTL closes it, one probe at a time). No phase, current or future, can refuse silently or hammer a spent
     # key, because the seam is the client, not the caller.
     class Guard
-      def initialize(target) = @target = target
+      def initialize(target, key = nil) = (@target, @key = target, key)
       def method_missing(name, *args, **kw, &blk)
         result = @target.public_send(name, *args, **kw, &blk)
-        result.is_a?(Numeric) || result.nil? || result == true || result == false ? result : Guard.new(result)
+        result.is_a?(Numeric) || result.nil? || result == true || result == false ? result : Guard.new(result, @key)
       end
 
       def respond_to_missing?(name, priv = false) = @target.respond_to?(name, priv)
@@ -197,15 +210,16 @@ module Enliterator
           begin
             answer = @target.public_send(m, *args, **kw, &blk)
           rescue StandardError => e
+            Enliterator::GatewayBudget.note_since!(@key) if Enliterator::GatewayBudget.exhausted?(e)
             Enliterator::GatewayBudget.note_refusal!(e)
             raise
           end
-          Enliterator::GatewayBudget.note_success!
+          Enliterator::GatewayBudget.note_success!(@key)
           answer
         end
       end
     end
 
-    def guard(client) = Guard.new(client)
+    def guard(client, key: nil) = Guard.new(client, key)
   end
 end

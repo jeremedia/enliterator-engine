@@ -274,9 +274,34 @@ RSpec.describe Enliterator::GatewayBudget do
     before { with_cache!; Enliterator.configuration.on_gateway_recovered = ->(m) { calls << m } }
     after  { Enliterator.configuration.on_gateway_recovered = nil }
 
-    def refuse!  = described_class.note_refusal!(RuntimeError.new(budget))
-    def lapse!   = store.delete(described_class::MARK_KEY)
-    def succeed! = described_class.guard(FakeClient.new).chat.completions.create(model: "m")
+    def refuse!(key = "a")
+      described_class.guard(FakeClient.new(RuntimeError.new(budget)), key: key).chat.completions.create(model: "m")
+    rescue RuntimeError
+      nil
+    end
+
+    def lapse! = store.delete(described_class::MARK_KEY)
+    def succeed!(key = "a") = described_class.guard(FakeClient.new, key: key).chat.completions.create(model: "m")
+
+    it "a call with another key proves nothing: only the one that was refused" do
+      refuse!("a")
+      lapse!
+      succeed!("b")
+      succeed!(nil)
+      expect(calls).to be_empty
+      succeed!("a")
+      expect(calls.size).to eq(1)
+    end
+
+    it "the real clients carry their key's mark: the same for the same key and address, without the key itself" do
+      url    = Enliterator.configuration.gateway_base_url = "http://x/v1"
+      gate   = ->(k) { Enliterator::Adapters::LLM::Gateway.new(tier: "t", base_url: url, api_key: k).send(:client) }
+      embed  = ->(k) { Enliterator::Adapters::Embedder::OpenAI.new(api_key: k, base_url: "#{url}/").send(:client) }
+      mark   = ->(client) { client.instance_variable_get(:@key) }
+      expect(mark[gate["sk-one"]]).to be_present.and eq(mark[embed["sk-one"]])
+      expect(mark[gate["sk-one"]]).not_to eq(mark[gate["sk-two"]])
+      expect(mark[gate["sk-one"]]).not_to include("sk-one")
+    end
 
     it "tells the host once, at the first call that succeeds, and how long it lasted" do
       travel_to(Time.utc(2027, 1, 1)) { refuse! }
@@ -301,7 +326,7 @@ RSpec.describe Enliterator::GatewayBudget do
 
     it "says nothing for a call that was under way when the budget ran out" do
       refuse!
-      client = described_class.guard(FakeClient.new)
+      client = described_class.guard(FakeClient.new, key: "a")
       allow(described_class).to receive(:blocked?).and_return(false)   # it was let through before the refusal
       client.chat.completions.create(model: "m")
       expect(calls).to be_empty
@@ -322,7 +347,13 @@ RSpec.describe Enliterator::GatewayBudget do
     it "says nothing when the probe fails for another reason" do
       refuse!
       lapse!
-      expect { described_class.guard(FakeClient.new(RuntimeError.new("boom"))).chat.completions.create }.to raise_error("boom")
+      expect { described_class.guard(FakeClient.new(RuntimeError.new("boom")), key: "a").chat.completions.create }.to raise_error("boom")
+      expect(calls).to be_empty
+    end
+
+    it "says nothing after an error that had nothing to do with the budget" do
+      expect { described_class.guard(FakeClient.new(RuntimeError.new("boom")), key: "a").chat.completions.create }.to raise_error("boom")
+      succeed!
       expect(calls).to be_empty
     end
 

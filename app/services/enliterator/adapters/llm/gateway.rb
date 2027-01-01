@@ -354,7 +354,7 @@ module Enliterator
             api_key: @api_key, base_url: @base_url,
             timeout:     Enliterator.configuration.gateway_timeout,
             max_retries: Enliterator.configuration.gateway_max_retries
-          ))
+          ), key: Enliterator::GatewayBudget.key_mark(@base_url, @api_key))
         end
 
         # Pull the forced tool call's arguments (a JSON string) out of the chat

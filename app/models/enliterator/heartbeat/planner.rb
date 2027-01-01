@@ -538,8 +538,8 @@ module Enliterator
         cutoff = Time.current - @config.stale_after
         share  = Enliterator::Heartbeat.sweep_share
         used   = share ? Enliterator::Heartbeat.sweep_tokens_this_month : 0
-        queued = share ? sweeps_in_queue : []
-        left   = share - used - queued.sum { |facet, n| n * est_for(facet) } if share
+        queued, reserved = share ? sweeps_in_queue : [ 0, 0 ]
+        left   = share - used - reserved if share
         capped = share && left < remaining
         remaining = left if capped
         all_lanes.each do |lane|
@@ -567,35 +567,38 @@ module Enliterator
             remaining -= est
           end
         end
-        note_sweep_share(share, used, queued.sum(&:last), items.size, cutoff) if capped
+        note_sweep_share(share, used, queued, items.size, cutoff) if capped
         items
       end
 
-      # [facet, count] of sweeps that earlier cycles handed to the job queue and that
+      # [count, tokens] of sweeps that earlier cycles handed to the job queue and that
       # haven't run: their tokens aren't on any visit yet, and a cycle that left them
       # out would plan the same share again. One queued before the turn of the month
-      # counts in the new month, where it will run.
+      # counts in the new month, where it will run. The row says how many were handed
+      # over, but not which: each counts with the average estimate of those planned.
       def sweeps_in_queue
-        Enliterator::Heartbeat.where(mode: "enqueue").where("started_at >= ?", SWEEP_QUEUE_WAIT.ago).flat_map do |beat|
-          next [] unless beat.executed.to_h.dig("sweep", "enqueued").to_i.positive?
+        Enliterator::Heartbeat.where(mode: "enqueue").where("started_at >= ?", SWEEP_QUEUE_WAIT.ago).map { |beat|
+          handed_over = beat.executed.to_h.dig("sweep", "enqueued").to_i
+          next [ 0, 0 ] unless handed_over.positive?
 
           ran = beat.visits.where(reason: "sweep").where.not(status: "running")
-                    .distinct.pluck(:facet, :context_id, :tendable_type, :tendable_id).group_by(&:first).transform_values(&:size)
-          planned = Hash.new(0)
-          beat.planned.to_h.fetch("lanes", {}).each { |lane, n| planned[lane.split("/").last] += n["sweep"].to_i }
-          planned.map { |facet, n| [ facet, [ n - ran.fetch(facet, 0), 0 ].max ] }
-        end
+                    .distinct.pluck(:facet, :context_id, :tendable_type, :tendable_id).size
+          waiting = [ handed_over - ran, 0 ].max
+          planned = beat.planned.to_h.fetch("lanes", {}).map { |lane, n| [ lane.split("/").last, n["sweep"].to_i ] }
+          average = planned.sum { |facet, n| n.zero? ? 0 : n * est_for(facet) } / [ planned.sum(&:last), 1 ].max
+          [ waiting, waiting * average ]
+        }.transpose.map(&:sum).presence || [ 0, 0 ]
       end
 
       # Readings the share holds back are named, never just missing from the plan.
       def note_sweep_share(share, used, queued, planned, cutoff)
-        waiting = all_lanes.sum { |lane| stale_count(lane, cutoff) } - queued
-        return unless waiting.positive?
+        unread = all_lanes.sum { |lane| stale_count(lane, cutoff) }
+        return if unread.zero?
 
-        room = used >= share ? "used up (#{used} of #{share} tokens)"
-                             : "leaves room for #{planned} reading(s) (#{used} of #{share} tokens used" \
-                               "#{", #{queued} reading(s) in the queue" if queued.positive?})"
-        @warnings << "#{SWEEP_SHARE_NOTE} #{room} — #{waiting} reading(s) wait, the next month starts " \
+        in_queue = ", #{queued} reading(s) in the queue" if queued.positive?
+        room = used >= share ? "used up (#{used} of #{share} tokens#{in_queue})"
+                             : "leaves room for #{planned} reading(s) (#{used} of #{share} tokens used#{in_queue})"
+        @warnings << "#{SWEEP_SHARE_NOTE} #{room} — #{[ unread - queued, 0 ].max} reading(s) wait, the next month starts " \
                      "#{Time.now.utc.next_month.beginning_of_month.to_date} UTC"
       end
 

@@ -235,6 +235,23 @@ RSpec.describe "The sweep's monthly share" do
       expect(notes(plan).first).to include("leaves room for 0 reading(s) (0 of 250 tokens used, 2 reading(s) in the queue) — 4 reading(s) wait")
     end
 
+    it "says so too when everything that is due is already in the queue: it isn't read yet" do
+      stale!(2)
+      share!(200)
+      enqueue!
+      expect(notes(plan)).to contain_exactly(a_string_including("2 reading(s) in the queue) — 0 reading(s) wait"))
+      expect(plan.held_back).not_to be_empty
+    end
+
+    it "reserves only what was really handed over, not a planned reading that was skipped" do
+      stale!(6).first.delete    # planned from its visits, gone when the cycle runs
+      share!(300)
+      beat = enqueue!
+      expect(beat.executed["sweep"]).to include("enqueued" => 2, "skipped" => 1)
+      expect(swept(plan).size).to eq(1)
+      expect(notes(plan).first).to include("2 reading(s) in the queue")
+    end
+
     it "counts a reading by what it really used once it has run, not twice" do
       records = stale!(6)
       share!(300)
