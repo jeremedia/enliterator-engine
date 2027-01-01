@@ -166,6 +166,62 @@ RSpec.describe "The sweep's monthly share" do
     expect(io.string.scan("monthly share used up").size).to eq(1)
   end
 
+  context "with readings handed to the job queue" do
+    include ActiveJob::TestHelper
+
+    def enqueue! = Enliterator::Heartbeat.beat!(execute: :enqueue, budget: 10_000, skip_consider: true)
+    def queued   = enqueued_jobs.size
+
+    around do |example|
+      before = ActiveJob::Base.queue_adapter
+      ActiveJob::Base.queue_adapter = :test
+      example.run
+    ensure
+      ActiveJob::Base.queue_adapter = before
+    end
+
+    it "a second cycle doesn't plan the share again while the first one's readings wait in the queue" do
+      stale!(6)
+      share!(250)
+      expect { enqueue! }.to change { queued }.by(2)
+      travel(30.minutes)
+      expect { enqueue! }.not_to change { queued }
+    end
+
+    it "says that they are in the queue" do
+      stale!(6)
+      share!(250)
+      enqueue!
+      expect(notes(plan).first).to include("leaves room for 0 reading(s) (0 of 250 tokens used, 2 reading(s) in the queue) — 4 reading(s) wait")
+    end
+
+    it "counts a reading by what it really used once it has run, not twice" do
+      records = stale!(6)
+      share!(300)
+      beat = enqueue!
+      expect(beat.executed.dig("sweep", "enqueued")).to eq(3)
+      records.first(3).each { |r| visit!(r, at: Time.current, reason: "sweep", total: 50).update!(heartbeat: beat) }
+      # used 150, nothing waiting; est (6 x 100 + 3 x 50) / 9 = 83, so one more fits.
+      expect(swept(plan).size).to eq(1)
+    end
+
+    it "still counts one that is being read" do
+      records = stale!(6)
+      share!(200)
+      beat = enqueue!
+      records.first(2).each { |r| visit!(r, at: Time.current, reason: "sweep", total: 0).update!(heartbeat: beat, status: "running", tokens: {}) }
+      expect(swept(plan)).to be_empty
+    end
+
+    it "gives the share back for a reading that hasn't run within a day: its job is taken for lost" do
+      stale!(6)
+      share!(250)
+      enqueue!
+      travel(25.hours)
+      expect(swept(plan).size).to eq(2)
+    end
+  end
+
   it "a negative share is a share of nothing, not no limit" do
     stale!(2)
     share!(-1)
