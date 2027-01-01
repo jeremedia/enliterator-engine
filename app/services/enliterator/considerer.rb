@@ -52,13 +52,20 @@ module Enliterator
     #   consider! { |done, total| ... }
     # No-block callers are byte-identical in behavior.
     #
+    # +only_changed+ (the heartbeat) leaves out a term that waits for a person with
+    # its recommendation while nothing about it has changed: asking again every
+    # cycle costs the same and decides nothing. Run by hand, every open term goes.
+    #
     # Raises CurationRefused on a copy: its next import would erase what is decided here.
-    def consider!
+    def consider!(only_changed: false)
       raise Enliterator::CurationRefused, Enliterator.curation_refusal unless Enliterator.curation_writes?
 
       Enliterator::ProposedTerm.refresh!
       terms = Enliterator::InHouse.outside(adapter) { scoped_terms }
-      return empty_summary if terms.empty?
+      waiting = only_changed ? unchanged_since_recommended(terms) : []
+      terms  -= waiting
+      left_alone = waiting.any? ? { unchanged: waiting.size } : {}
+      return empty_summary.merge(left_alone) if terms.empty?
 
       canonical   = canonical_keys
       batch_size  = Enliterator.configuration.considerer_batch_size
@@ -78,7 +85,7 @@ module Enliterator
         yield(done, terms.size) if block_given?
       end
 
-      aggregate
+      aggregate.merge(left_alone)
     end
 
     private
@@ -95,6 +102,25 @@ module Enliterator
       # The stored samples may come from a record out of sight: show ones that don't.
       samples = Enliterator::Suggestion.samples(terms.map(&:proposed_key))
       terms.each { |t| t.sample_rationale, t.sample_example = samples[t.proposed_key] }
+    end
+
+    # Terms that carry a recommendation and have had no new proposal since. An
+    # approval since then may be a new term to map onto, so after one all go again.
+    # The recommendation is stored once per term, without its context: a term open
+    # in several contexts always goes.
+    def unchanged_since_recommended(terms)
+      held = terms.select { |t| t.recommended_decision.present? && t.considered_at }
+      return [] if held.empty?
+
+      open_rows = Enliterator::Suggestion.pending.where(proposed_key: held.map(&:proposed_key))
+      latest    = open_rows.group(:proposed_key).maximum(:created_at)
+      contexts  = open_rows.distinct.pluck(:proposed_key, :context_id).group_by(&:first)
+      approved  = Enliterator::Suggestion.where(status: "approved").maximum(:updated_at)
+
+      held.select do |t|
+        contexts[t.proposed_key]&.one? && latest[t.proposed_key] <= t.considered_at &&
+          (approved.nil? || approved <= t.considered_at)
+      end
     end
 
     def adapter

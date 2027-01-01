@@ -206,7 +206,10 @@ mount Enliterator::Engine => "/enliterator"
   and flags **resurged** keys (re-proposed after a verdict). The **"Consider all requests"** button
   (or `bin/rails enliterator:consider`) runs the considerer agent — it reads the field in batches
   (`considerer_batch_size`, so a large queue never overruns the LLM timeout), auto-applies the safe
-  verdicts (synonym maps, confident rejects), and leaves approvals for you. The web run is **async**
+  verdicts (synonym maps, confident rejects), and leaves approvals for you. A heartbeat asks about a
+  term that waits for you only when it is proposed again, when a term has been approved since, or when
+  it is open in several contexts. The button and the task always ask about all of them: use one of them
+  after changing the considerer's settings or the vocabulary in your code. The web run is **async**
   (v0.49): the button returns immediately and a live monitor polls until it converges — no blocked request.
   Both this queue and `/review` offer a **focus view** (v0.62, refined v0.63): one decision per
   screen in a full-screen dialog — evidence and the map target's neighborhood (or the claim and
@@ -436,7 +439,8 @@ end
 | `default_embedding_dimensions` | `1536` | width of the `vector` column / HNSW index |
 | `tending_facets` | `[:summary]` | named tending lanes the scheduled walk iterates |
 | `tend_batch_size` | `50` | per model/facet cap on records enqueued per run (no silent truncation — a cap hit is logged). The records that have waited longest come first: since their last try, or since they were made. One that failed less than 20 hours ago is held back; one that no model may read because of a setting is passed over. The log says how many, and why |
-| `stale_after` | `90.days` | staleness threshold for the scheduled walk |
+| `stale_after` | `90.days` | staleness threshold for the scheduled walk and the heartbeat's sweep |
+| `heartbeat_sweep_monthly_tokens` | `nil` (no limit) | the most tokens the heartbeat's sweep (rereading records older than `stale_after`, changed or not) may use in a calendar month, UTC. New and changed text comes first and is never held back by it. When it is used up, the plan, the log and the Status page say how many readings wait. Planned on estimates, so a cycle can go a little over. `0` turns the sweep off |
 | `queue_name` | `:enliterator` | queue `TendingVisitJob` enqueues onto |
 | `error_detail` | `nil` (auto) | actionable detail in chat error cards: `nil` = on in dev only, `true`/`false` to force. Detail (exception, where, fix-hint) **never reaches production** unless forced; the gate is server-resolved (no request param enables it) |
 | `chat_federation` | `false` | turn the chat into the agentic **Reference Desk** (triage + grounded specialists, a governed loop); off = single-shot grounded chat |
@@ -526,10 +530,15 @@ from signals already in the tables — a change envelope (20% by default:
 source-change, then neighborhood — context-mates tended since a record's last
 visit, the trigger v0.14 *measured* — then vocabulary approvals), the untended
 **frontier** (where first attention earns ~10× the claims per token), and a
-demoted `stale_after` sweep that gets only leftovers. Sync mode (the default)
+demoted `stale_after` sweep that gets only leftovers. The sweep rereads records that
+haven't changed: about `stale_after` after a collection was first read, all of it comes
+due within a short time. If that could use up a budget you need elsewhere, give it a
+share of its own with `heartbeat_sweep_monthly_tokens`. Sync mode (the default)
 enforces the budget on **actual** tokens; every cycle is a `Heartbeat` row and
 every visit it causes carries `heartbeat_id` + `reason` — the schedule is
-auditable provenance, not a cron log. `PLAN=1` dry-runs the queue and prints the
+auditable provenance, not a cron log. The calls a cycle makes for decisions
+(considerer, conservator, examiner) are outside that budget; the row counts their
+tokens under `deciding`. `PLAN=1` dry-runs the queue and prints the
 frontier horizon ("N records remaining ≈ M cycles at this budget"). The browser
 trigger (`/enliterator/heartbeat`) shares one guard: its budget box clamps **down**
 to `config.heartbeat_budget_tokens` (a stray zero can't authorize a mega-cycle) and

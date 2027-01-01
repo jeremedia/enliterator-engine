@@ -11,7 +11,8 @@ module Enliterator
     #      the one trigger v0.14 did not measure)
     #   frontier (everything the change envelope doesn't use spills here —
     #     first attention is where claims/dollar is ~10×)
-    #   sweep (stale_after, DEMOTED to a safety net — leftovers only)
+    #   sweep (stale_after, DEMOTED to a safety net — leftovers only, and no more
+    #     than heartbeat_sweep_monthly_tokens has left this month, when that is set)
     #   spillback (v0.77): with NO frontier left anywhere, the change share
     #     protects nothing — the change envelope becomes the whole budget
     #
@@ -26,6 +27,7 @@ module Enliterator
       FALLBACK_ITEM_TOKENS = 4_000
       TRAILING_WINDOW      = 50     # visits per facet for the cost estimate
       FAILURE_BACKOFF      = 24.hours
+      SWEEP_SHARE_NOTE     = "sweep: monthly share".freeze
 
       # A unit of scheduling: (context, facet) — plus the host model for root
       # lanes, where candidates come from the host table rather than from
@@ -533,11 +535,18 @@ module Enliterator
       def collect_sweep(remaining)
         items  = []
         cutoff = Time.current - @config.stale_after
+        share  = @config.heartbeat_sweep_monthly_tokens&.to_i&.clamp(0..)
+        used   = share ? sweep_tokens_this_month : 0
+        capped = share && share - used < remaining
+        remaining = share - used if capped
         all_lanes.each do |lane|
           break if remaining <= 0
           est = est_for(lane.facet)
           max = remaining / est
-          next note_truncation("sweep", lane, est) if max <= 0
+          if max <= 0
+            note_truncation("sweep", lane, est) unless capped
+            next
+          end
 
           rows = select_rows(<<~SQL, lane.facet, cutoff, max)
             SELECT tendable_type, tendable_id
@@ -555,7 +564,42 @@ module Enliterator
             remaining -= est
           end
         end
+        note_sweep_share(share, used, items.size, cutoff) if capped
         items
+      end
+
+      # What this month's sweeps have really used: every tier's visit, failed or not.
+      def sweep_tokens_this_month
+        Enliterator::Visit.where(reason: "sweep").where("started_at >= ?", Time.now.utc.beginning_of_month)
+                          .sum(Arel.sql("COALESCE((tokens->>'total')::bigint, 0)")).to_i
+      end
+
+      # Readings the share holds back are named, never just missing from the plan.
+      def note_sweep_share(share, used, planned, cutoff)
+        waiting = all_lanes.sum { |lane| stale_count(lane, cutoff) }
+        return if waiting.zero?
+
+        room = used >= share ? "used up (#{used} of #{share} tokens)"
+                             : "leaves room for #{planned} reading(s) (#{used} of #{share} tokens used)"
+        @warnings << "#{SWEEP_SHARE_NOTE} #{room} — #{waiting} reading(s) wait, the next month starts " \
+                     "#{Time.now.utc.next_month.beginning_of_month.to_date} UTC"
+      end
+
+      # Stale readings of the lane that this plan doesn't take, for any reason.
+      def stale_count(lane, cutoff)
+        taken = @seen.filter_map { |type, id, facet, ctx| "#{type}:#{id}" if facet == lane.facet && ctx == lane.context_id }
+        model = lane.model ? ActiveRecord::Base.sanitize_sql_array([ "AND tendable_type = ?", lane.model.name ]) : ""
+        select_value(<<~SQL, lane.facet, cutoff, taken.presence || [ "" ]).to_i
+          SELECT COUNT(*) FROM (
+            SELECT tendable_type, tendable_id
+            FROM enliterator_visits
+            WHERE #{ctx_pred(lane)} AND facet = ? AND status = 'succeeded' AND applied #{model}
+              #{cond_pred('enliterator_visits.tendable_type', 'enliterator_visits.tendable_id')}
+            GROUP BY tendable_type, tendable_id
+            HAVING MAX(started_at) < ?
+          ) stale
+          WHERE tendable_type || ':' || tendable_id NOT IN (?)
+        SQL
       end
 
       # ---- cost estimation ------------------------------------------------------

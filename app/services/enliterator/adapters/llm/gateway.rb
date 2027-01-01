@@ -203,6 +203,7 @@ module Enliterator
               client.chat.completions.create(**params, request_options: request_options)
             end
 
+          Enliterator::DecidingTokens.note(extract_tokens(response))
           meta[:model] = resolved_model(response) if meta.is_a?(Hash)
           parse_arguments(arguments_of(first_tool_call(response)))
         end

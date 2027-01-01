@@ -79,6 +79,7 @@ module Enliterator
           planned:     hb.planned_count,
           executed:    executed,
           tokens:      hb.tokens_spent.is_a?(Hash) ? hb.tokens_spent["total"].to_i : 0,
+          deciding_tokens: (hb.tokens_spent.dig("deciding", "total") if hb.tokens_spent.is_a?(Hash)),
           warnings:    Array(hb.warnings),
           error:       hb.error
         }.compact

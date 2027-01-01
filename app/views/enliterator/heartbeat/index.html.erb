@@ -59,7 +59,7 @@
         <% end %>
       </table>
     <% else %>
-      <span class="muted">Nothing to do — the collection is current.</span>
+      <span class="muted">Nothing to do<%= " — the collection is current" if @plan.held_back.empty? %>.</span>
     <% end %>
     <div class="muted" style="margin-top:.5rem"><%= @plan.horizon_line %></div>
     <%# v0.20: the prepared finding aid — the revision date, not a live census. %>
@@ -67,6 +67,9 @@
       <div class="muted samples" style="margin-top:.25rem">
         plan as of cycle #<%= @plan.as_of.first %>, <%= @plan.as_of.last.strftime("%Y-%m-%d %H:%M") %> — the beat re-plans when it starts
       </div>
+    <% end %>
+    <% @plan.held_back.each do |w| %>
+      <div class="muted samples" style="margin-top:.25rem"><%= w %></div>
     <% end %>
     <% if @plan.warnings.any? %>
       <details style="margin-top:.4rem"><summary class="muted samples"><%= @plan.warnings.size %> planner note(s)</summary>
@@ -140,7 +143,7 @@
               <span class="warn">still open — likely crashed (force starts a new cycle)</span>
             <% end %>
           </td>
-          <td><%= hb.tokens_spent.is_a?(Hash) && hb.tokens_spent["total"] ? number_with_delimiter(hb.tokens_spent["total"]) : "—" %></td>
+          <td><%= hb.tokens_spent.is_a?(Hash) && hb.tokens_spent["total"] ? number_with_delimiter(hb.tokens_spent["total"]) : "—" %><% if hb.tokens_spent.is_a?(Hash) && (d = hb.tokens_spent.dig("deciding", "total")) %> <span class="muted samples">+ <%= number_with_delimiter(d) %> on decisions</span><% end %></td>
           <td>
             <% if hb.error %><span class="warn" title="<%= hb.error %>">aborted</span><% end %>
             <% if hb.finished? && hb.warnings.any? %><span class="muted samples" title="<%= hb.warnings.join("\n") %>"><%= hb.warnings.size %> note(s)</span><% end %>

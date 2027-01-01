@@ -197,6 +197,7 @@ module Enliterator
       }
       # Shape flags stamped ONLY when adopted — a non-adopter's ledger rows
       # stay byte-identical (the snapshot is stored per cycle).
+      snap["heartbeat_sweep_monthly_tokens"] = c.heartbeat_sweep_monthly_tokens unless c.heartbeat_sweep_monthly_tokens.nil?
       snap["collection_tendable"]   = c.collection_tendable.to_s if c.collection_tendable
       snap["default_reading_scope"] = c.default_reading_scope.to_s if c.default_reading_scope
       snap
@@ -217,6 +218,7 @@ module Enliterator
     def execute!(plan, skip_consider: false)
       counts = Hash.new { |h, k| h[k] = { "succeeded" => 0, "failed" => 0, "skipped" => 0, "enqueued" => 0 } }
       run_warnings = []
+      plan.held_back.each { |w| log(w) }
 
       begin
         sync_topology!(run_warnings)     # gates + pulses INTERNALLY — no topology ⇒ no phase ⇒ trace byte-identical
@@ -233,14 +235,14 @@ module Enliterator
           log(run_warnings.last)
         else
           pulse_synthesis!(plan, run_warnings)   # v-next: gated — pulse rows with a hook only
-          pulse!("considerer")  ; consider!(run_warnings) unless skip_consider
+          pulse!("considerer")  ; deciding("considerer") { consider!(run_warnings) } unless skip_consider
           if @budget_stopped
             run_warnings << "gateway budget exhausted in the considerer — conservator, audit, repeat and warm skipped this beat"
             log(run_warnings.last)
           else
-            pulse!("conservator") ; conserve! unless skip_consider
-            pulse!("audit")       ; audit_phase!(run_warnings)
-            repeat_phase!(run_warnings)      # v0.88: gated + pulses internally — 0 ⇒ trace byte-identical
+            pulse!("conservator") ; deciding("conservator") { conserve! } unless skip_consider
+            pulse!("audit")       ; deciding("audit") { audit_phase!(run_warnings) }
+            deciding("audit") { repeat_phase!(run_warnings) }   # v0.88: gated + pulses internally — 0 ⇒ trace byte-identical
             warm_phase!(run_warnings)        # v0.86: gated + pulses internally — unconfigured ⇒ trace byte-identical
           end
         end
@@ -496,8 +498,8 @@ module Enliterator
     # enliterator:consider AFTER enliterator:tend" guidance made structural).
     # One pass per scope with open requests (root = nil). Never budget-gated —
     # skipping governance because tending was expensive would silently stall
-    # convergence. Outcomes land in the `considerer` jsonb; its LLM tokens have
-    # no usage surface today (decide returns no usage) — noted, not invented.
+    # convergence. Outcomes land in the `considerer` jsonb, its tokens under
+    # "deciding" in `tokens_spent`.
     def consider!(run_warnings)
       scopes = Enliterator::Suggestion.pending.distinct.pluck(:context_id)
       return if scopes.empty?
@@ -519,7 +521,7 @@ module Enliterator
         ctx = ctx_id && Enliterator::Context.find_by(id: ctx_id)
         key = ctx&.key || "root"
         begin
-          outcomes[key] = Enliterator::Considerer.new(context: ctx).consider!
+          outcomes[key] = Enliterator::Considerer.new(context: ctx).consider!(only_changed: true)
           log("considerer #{Enliterator.log_context(ctx)}: #{outcomes[key].map { |k, v| "#{k}=#{v}" }.join(' ')}")
         rescue Enliterator::InHouse::Refused => e
           # The host's in-house mark lacks its scope. That holds for every scope of
@@ -595,8 +597,9 @@ module Enliterator
         pulse_at:     Time.current,
         phase:        nil,
         executed:     counts,
-        tokens_spent: mode == "sync" ? actual_tokens
-                                     : { "note" => "enqueue mode — derive via Visit.where(heartbeat_id: #{id})" },
+        tokens_spent: (mode == "sync" ? actual_tokens
+                                      : { "note" => "enqueue mode — derive via Visit.where(heartbeat_id: #{id})" })
+                        .merge(@deciding.present? ? { "deciding" => @deciding } : {}),
         warnings:     Array(warnings) + run_warnings,
         error:        error && "#{error.class}: #{error.message}"
       )
@@ -763,6 +766,12 @@ module Enliterator
         next unless t.is_a?(Hash)
         %w[input output total].each { |k| acc[k] += (t[k] || t[k.to_sym]).to_i }
       end
+    end
+
+    # Count the phase's #decide calls. They are outside the cycle's budget, which
+    # covers readings; the row says what they cost.
+    def deciding(phase, &block)
+      Enliterator::DecidingTokens.collect(@deciding ||= {}, as: phase, &block)
     end
 
     def actual_tokens_spent

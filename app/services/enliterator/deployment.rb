@@ -65,6 +65,7 @@ module Enliterator
         heartbeat_change_share:       c.heartbeat_change_share,
         heartbeat_neighbor_threshold: c.heartbeat_neighbor_threshold,
         stale_after_seconds:          c.stale_after.to_i,
+        heartbeat_sweep_monthly_tokens: c.heartbeat_sweep_monthly_tokens,
         tending_facets:               Array(c.tending_facets).map(&:to_s),
         apply_approved_keys:          c.apply_approved_keys,
         # widened: the rest of the knobs an operator/skill wants to see

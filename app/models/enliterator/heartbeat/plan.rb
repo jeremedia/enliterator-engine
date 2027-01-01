@@ -50,6 +50,9 @@ module Enliterator
       def work? = items.any?
       def as_of = nil
 
+      # Rereading that waits for the next month (heartbeat_sweep_monthly_tokens).
+      def held_back = warnings.select { |w| w.start_with?(Planner::SWEEP_SHARE_NOTE) }
+
       def counts
         items.group_by(&:reason).transform_values(&:size)
       end

@@ -17,6 +17,7 @@ module Enliterator
       def lane_counts    = @planned.fetch("lanes", {})
       def est_total      = @planned.fetch("est_total", 0)
       def warnings       = @planned.fetch("warnings", [])
+      def held_back      = warnings.select { |w| w.start_with?(Planner::SWEEP_SHARE_NOTE) }
       def frontier_total = @planned.fetch("frontier_total", 0)
       def horizon_cycles = @planned.fetch("horizon_cycles", 0)
 

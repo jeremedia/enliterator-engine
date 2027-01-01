@@ -52,6 +52,15 @@ RSpec.describe "Enliterator settings", type: :request do
         .and include("never run")
     end
 
+    it "shows the monthly share for rereading, or that there is none" do
+      row = -> { get "/enliterator/settings"; Nokogiri::HTML(response.body).at_xpath("//td[text()='Rereading per month']/following-sibling::td").text }
+      expect(row.call).to include("no limit")
+      Enliterator.configuration.heartbeat_sweep_monthly_tokens = 2_600_000
+      expect(row.call).to include("2,600,000 tokens")
+      Enliterator.configuration.heartbeat_sweep_monthly_tokens = 0
+      expect(row.call.strip).to start_with("0 tokens")
+    end
+
     it "shows the last cycle from the ledger" do
       Enliterator::Heartbeat.create!(
         started_at: 2.hours.ago, finished_at: 2.hours.ago + 5.minutes, mode: "sync",

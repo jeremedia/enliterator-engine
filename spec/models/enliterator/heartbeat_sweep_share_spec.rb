@@ -1,0 +1,175 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+# The sweep rereads records whose last reading is older than stale_after, whether
+# or not they changed. heartbeat_sweep_monthly_tokens gives it a share of its own
+# per calendar month (UTC), so rereading can't use up what new text needs.
+RSpec.describe "The sweep's monthly share" do
+  include ActiveSupport::Testing::TimeHelpers
+
+  let(:root) { Enliterator::Context.create!(key: "library", name: "Library") }
+  let(:ctx)  { Enliterator::Context.create!(key: "reports", name: "Reports", parent: root) }
+
+  before do
+    Enliterator.configure do |c|
+      c.tending_facets = []
+      c.stale_after = 30.days
+      c.heartbeat_neighbor_threshold = 1_000   # keep the neighborhood trigger out of it
+      c.staffing = Enliterator::Staffing::Policy.new do
+        context "reports" do
+          facet :analysis, tier: "cheap", terms: { issue: "The issue." }
+        end
+        ladder [ "cheap" ]
+        verify_floor "cheap"
+      end
+    end
+  end
+
+  around { |example| travel_to(Time.utc(2027, 1, 20, 12)) { example.run } }
+
+  def widget!(title)
+    w = Widget.create!(title: title, body: "b")
+    w.update_columns(created_at: 1.year.ago, updated_at: 1.year.ago)
+    w.place_in_context!(ctx)
+    w
+  end
+
+  def visit!(record, at:, reason: "frontier", total: 100, applied: true)
+    record.enliterator_visits.create!(
+      facet: "analysis", context: ctx, status: "succeeded", applied: applied, tier: "cheap", reason: reason,
+      tokens: { "input" => total, "output" => 0, "total" => total },
+      created_at: at, updated_at: at, started_at: at, finished_at: at + 5.seconds
+    )
+  end
+
+  def stale!(count)
+    Array.new(count) { |i| widget!("stale #{i}").tap { |w| visit!(w, at: (100 - i).days.ago) } }
+  end
+
+  def share!(tokens) = Enliterator.configuration.heartbeat_sweep_monthly_tokens = tokens
+  def plan           = Enliterator::Heartbeat.plan(budget: 10_000)
+  def swept(a_plan)  = a_plan.items.select { |i| i.reason == "sweep" }
+  def notes(a_plan)  = a_plan.warnings.grep(/monthly share/)
+
+  it "is unset by default, and then limits nothing and says nothing" do
+    stale!(3)
+    expect(Enliterator.configuration.heartbeat_sweep_monthly_tokens).to be_nil
+    expect(swept(plan).size).to eq(3)
+    expect(notes(plan)).to be_empty
+  end
+
+  it "plans no more rereading than the share has left, oldest first" do
+    records = stale!(5)
+    share!(250)   # 100 tokens a reading
+    expect(swept(plan).map(&:tendable_id)).to eq(records.first(2).map { |r| r.id.to_s })
+  end
+
+  it "counts what the month's sweeps have really used, every tier of them" do
+    stale!(5)
+    done = widget!("done")
+    visit!(done, at: 3.days.ago, reason: "sweep", total: 100, applied: false)   # the junior's try
+    visit!(done, at: 2.days.ago, reason: "sweep", total: 100)
+    share!(400)
+    # est: all tokens over applied readings = 7 x 100 / 6 = 116; 200 left, so one.
+    expect(swept(plan).size).to eq(1)
+  end
+
+  it "counts sweeps only: what new text cost this month is not taken from the share" do
+    stale!(2)
+    visit!(widget!("new"), at: 2.days.ago, reason: "frontier", total: 500)
+    share!(300)   # est: 700 / 3 = 233
+    expect(swept(plan).size).to eq(1)
+  end
+
+  it "stops when the share is used up, and says how much, how many wait and until when" do
+    stale!(3)
+    visit!(widget!("done"), at: 2.days.ago, reason: "sweep", total: 500)
+    share!(400)
+
+    expect(swept(plan)).to be_empty
+    expect(notes(plan)).to contain_exactly(
+      "sweep: monthly share used up (500 of 400 tokens) — 3 reading(s) wait, the next month starts 2027-02-01 UTC"
+    )
+  end
+
+  it "says so too when a part still fits and the rest waits" do
+    stale!(5)
+    share!(250)
+    expect(notes(plan)).to contain_exactly(
+      "sweep: monthly share leaves room for 2 reading(s) (0 of 250 tokens used) — 3 reading(s) wait, the next month starts 2027-02-01 UTC"
+    )
+  end
+
+  it "says nothing about the share when the cycle's own budget is what limits" do
+    stale!(5)
+    share!(1_000_000)
+    limited = Enliterator::Heartbeat.plan(budget: 250)
+    expect(swept(limited).size).to eq(2)
+    expect(notes(limited)).to be_empty
+  end
+
+  it "says nothing when nothing waits" do
+    visit!(widget!("fresh"), at: 2.days.ago)
+    share!(0)
+    expect(notes(plan)).to be_empty
+  end
+
+  it "a share of 0 turns the sweep off" do
+    stale!(2)
+    share!(0)
+    expect(swept(plan)).to be_empty
+    expect(notes(plan).first).to include("0 of 0 tokens", "2 reading(s) wait")
+  end
+
+  it "starts again with the next month" do
+    stale!(3)
+    visit!(widget!("done"), at: Time.utc(2026, 12, 31, 23, 59), reason: "sweep", total: 1_000)
+    share!(1_000)
+    expect(swept(plan).size).to eq(3)
+  end
+
+  it "never holds back new or changed text, and doesn't count them" do
+    stale!(1)
+    changed = widget!("changed")
+    visit!(changed, at: 5.days.ago, total: 500)
+    changed.update_columns(updated_at: 1.hour.ago)
+    fresh = widget!("new")
+    share!(0)
+
+    reasons = plan.items.to_h { |i| [ i.tendable_id, i.reason ] }
+    expect(reasons).to eq(changed.id.to_s => "source_change", fresh.id.to_s => "frontier")
+  end
+
+  it "doesn't count a stale reading as waiting when another reason already takes it" do
+    w = stale!(1).first
+    w.update_columns(updated_at: 1.hour.ago)
+    share!(0)
+    expect(plan.items.map(&:reason)).to eq([ "source_change" ])
+    expect(notes(plan)).to be_empty
+  end
+
+  it "is kept with the cycle only where it is set" do
+    expect(Enliterator::Heartbeat.config_snapshot).not_to have_key("heartbeat_sweep_monthly_tokens")
+    share!(400)
+    expect(Enliterator::Heartbeat.config_snapshot).to include("heartbeat_sweep_monthly_tokens" => 400)
+  end
+
+  it "is said in the host's log when a cycle runs, and nothing is read" do
+    stale!(2)
+    share!(0)
+    io = StringIO.new
+    allow(Enliterator).to receive(:logger).and_return(Logger.new(io))
+    row = Enliterator::Heartbeat.beat!(budget: 10_000, skip_consider: true)
+    expect(row.visits).to be_empty
+    expect(row.planned["warnings"].join).to include("monthly share used up")
+    expect(io.string.scan("monthly share used up").size).to eq(1)
+  end
+
+  it "a negative share is a share of nothing, not no limit" do
+    stale!(2)
+    share!(-1)
+    expect(swept(plan)).to be_empty
+    expect(notes(plan).first).to include("used up (0 of 0 tokens)")
+  end
+end

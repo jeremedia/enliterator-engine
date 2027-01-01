@@ -124,6 +124,13 @@ module Enliterator
     # budget spills to the frontier; the stale sweep gets only what's left.
     attr_accessor :heartbeat_change_share
 
+    # How many tokens the sweep (rereading records older than stale_after, changed
+    # or not) may use in one calendar month, UTC. nil (default) = no limit beyond
+    # the cycle's budget; 0 = no sweep. New and changed text is never held back by
+    # it. When it is used up the plan says so, and the readings wait for the next
+    # month. Planned on estimates, so one cycle can go a little over.
+    attr_accessor :heartbeat_sweep_monthly_tokens
+
     # How many context-mates must have been tended since a record's last visit
     # in a lane before the neighborhood trigger fires (v0.14's measured signal).
     attr_accessor :heartbeat_neighbor_threshold
@@ -520,6 +527,7 @@ module Enliterator
       @default_reading_scope = nil
       @heartbeat_budget_tokens = 200_000
       @heartbeat_change_share = 0.2
+      @heartbeat_sweep_monthly_tokens = nil
       @heartbeat_neighbor_threshold = 3
       @heartbeat_source_changed = nil
       @pulse_resolver = nil

@@ -116,6 +116,9 @@
     <tr><th style="width:34%">setting</th><th>value</th></tr>
     <tr><td>Per-cycle token budget</td><td><strong><%= number_with_delimiter(@config.heartbeat_budget_tokens) %></strong> <span class="muted">— enforced on ACTUAL tokens in sync mode; the cycle cannot exceed its appropriation</span></td></tr>
     <tr><td>Change share</td><td><%= (@config.heartbeat_change_share.to_f * 100).round %>% <span class="muted">— reserved for change-triggered re-tends (source change → neighborhood → vocabulary); the rest, plus anything unused, goes to the untended frontier</span></td></tr>
+    <tr><td>Rereading per month</td><td>
+      <% if @config.heartbeat_sweep_monthly_tokens %><strong><%= number_with_delimiter(@config.heartbeat_sweep_monthly_tokens) %></strong> tokens <span class="muted">— the most the stale sweep may use in a calendar month (UTC); new and changed text is not held back by it</span>
+      <% else %>no limit <span class="muted">— the stale sweep takes whatever a cycle has left (limit it with <code>heartbeat_sweep_monthly_tokens</code>)</span><% end %></td></tr>
     <tr><td>Neighborhood threshold</td><td><%= @config.heartbeat_neighbor_threshold %> <span class="muted">— context-mates tended since a record's last visit before it re-reads (the v0.14 measured signal)</span></td></tr>
     <tr><td>Condition survey</td><td>
       <% if Enliterator::Condition.probes_registered? %>

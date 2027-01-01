@@ -692,7 +692,8 @@ namespace :enliterator do
     c = p[:config]
     puts "\nconfig:"
     puts "  heartbeat: budget #{fmt_n.call(c[:heartbeat_budget_tokens])} · change_share #{c[:heartbeat_change_share]} · " \
-         "neighbor_threshold #{c[:heartbeat_neighbor_threshold]} · stale_after #{c[:stale_after_seconds] / 86_400}d · audit_sample #{c[:heartbeat_audit_sample]}"
+         "neighbor_threshold #{c[:heartbeat_neighbor_threshold]} · stale_after #{c[:stale_after_seconds] / 86_400}d · " \
+         "sweep/month #{c[:heartbeat_sweep_monthly_tokens] ? fmt_n.call(c[:heartbeat_sweep_monthly_tokens]) : 'no limit'} · audit_sample #{c[:heartbeat_audit_sample]}"
     puts "  tending_facets: #{c[:tending_facets].join(', ')}   apply_approved_keys: #{c[:apply_approved_keys]}   " \
          "record_lacunae: #{onoff.call(c[:record_lacunae])}   read_time_warrant: #{onoff.call(c[:read_time_warrant])}   audit_warrant: #{onoff.call(c[:audit_warrant])}"
     puts "  considerer: autonomy #{c[:considerer_autonomy]} · min_conf #{c[:considerer_min_confidence]}   escalation_threshold #{c[:escalation_threshold]}"

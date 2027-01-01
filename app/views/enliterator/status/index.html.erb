@@ -47,7 +47,7 @@
         <% end %>
         <span class="muted">est <%= number_with_delimiter(plan.est_total) %> of <%= number_with_delimiter(plan.budget) %> tokens</span>
       <% else %>
-        <span class="muted">nothing to do — the collection is current</span>
+        <span class="muted">nothing to do<%= " — the collection is current" if plan.held_back.empty? %></span>
       <% end %>
     </div>
     <div class="muted" style="margin-top:.35rem"><%= plan.horizon_line %></div>
@@ -56,6 +56,9 @@
       <div class="muted samples" style="margin-top:.25rem">
         plan as of cycle #<%= plan.as_of.first %>, <%= plan.as_of.last.strftime("%Y-%m-%d %H:%M") %> — the beat re-plans when it starts
       </div>
+    <% end %>
+    <% plan.held_back.each do |w| %>
+      <div class="muted samples" style="margin-top:.25rem"><%= w %></div>
     <% end %>
     <% if plan.warnings.any? %>
       <details style="margin-top:.35rem"><summary class="muted samples"><%= plan.warnings.size %> planner note(s)</summary>
@@ -72,7 +75,7 @@
           <span class="warn">aborted — <%= @last_heartbeat.error %></span>
         <% else %>
           <%= (@last_heartbeat.executed || {}).map { |r, c| "#{r} #{c.reject { |_, v| v.to_i.zero? }.map { |k, v| "#{k} #{v}" }.join(', ')}" }.join(" · ") %>
-          <% if @last_heartbeat.tokens_spent["total"] %>· <%= number_with_delimiter(@last_heartbeat.tokens_spent["total"]) %> tokens<% end %>
+          <% if @last_heartbeat.tokens_spent["total"] %>· <%= number_with_delimiter(@last_heartbeat.tokens_spent["total"]) %> tokens<% end %><% if (d = @last_heartbeat.tokens_spent.dig("deciding", "total")) %> · <%= number_with_delimiter(d) %> on decisions<% end %>
         <% end %>
       <% else %>
         <span class="warn">still open<%= " — likely crashed" if @last_heartbeat.started_at < 6.hours.ago %></span>

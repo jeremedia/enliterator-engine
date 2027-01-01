@@ -40,6 +40,20 @@ RSpec.describe "Enliterator heartbeat page", type: :request do
         .and include("Beat now")            # the trigger is still right there
     end
 
+    it "says that rereading waits for the next month, and what the decisions cost" do
+      note = "sweep: monthly share used up (500 of 400 tokens) — 3 reading(s) wait, the next month starts 2027-02-01 UTC"
+      Enliterator::Heartbeat.create!(
+        started_at: 1.day.ago, finished_at: 1.day.ago, mode: "sync", budget_tokens: 30_000,
+        planned: { "counts" => {}, "warnings" => [ note ] }, executed: {},
+        tokens_spent: { "total" => 0, "deciding" => { "total" => 1_234, "calls" => 1 } }
+      )
+      get "/enliterator/heartbeat"
+      page = Nokogiri::HTML(response.body)
+      page.css("details").remove
+      expect(page.text).to include(note).and include("+ 1,234 on decisions")
+      expect(page.text).not_to include("the collection is current")
+    end
+
     it "renders monitor mode (no form) while a within-window cycle is open" do
       hb = Enliterator::Heartbeat.create!(started_at: 5.minutes.ago, mode: "sync",
                                           budget_tokens: 1000, planned: { "counts" => { "frontier" => 3 } })
