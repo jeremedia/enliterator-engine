@@ -166,6 +166,46 @@ RSpec.describe "The sweep's monthly share" do
     expect(io.string.scan("monthly share used up").size).to eq(1)
   end
 
+  context "when readings cost more than estimated" do
+    # Estimated at 100 from the history, each really costs 300.
+    before do
+      llm = Class.new do
+        def model_id = "m"
+        def tend(text:, facet:, state:, neighbors:, tags: [])
+          Struct.new(:parsed, :raw, :tokens).new({ "claims" => [], "confidence" => 0.9 }, {}, { "input" => 300, "output" => 0, "total" => 300 })
+        end
+      end.new
+      allow(Enliterator).to receive(:llm).and_return(llm)
+    end
+
+    def beat! = Enliterator::Heartbeat.beat!(budget: 10_000, skip_consider: true)
+
+    it "the cycle stops at the share on what was really used, and says so" do
+      stale!(8)
+      share!(700)
+      row = beat!
+      expect(row.planned.dig("counts", "sweep")).to eq(7)
+      expect(row.executed.dig("sweep", "succeeded")).to eq(3)     # 900: over by less than one reading
+      expect(row.warnings).to include("sweep: monthly share used up during the cycle (900 of 700 tokens) — 4 planned reading(s) left for the next month")
+    end
+
+    it "later cycles don't add to it" do
+      stale!(8)
+      share!(700)
+      3.times { beat! }
+      expect(Enliterator::Visit.where(reason: "sweep").count).to eq(3)
+    end
+
+    it "new text in the same cycle is read all the same" do
+      stale!(3)
+      widget!("new")
+      share!(100)
+      expect(beat!.executed.transform_values { |c| c["succeeded"] }).to eq("frontier" => 1, "sweep" => 1)
+      widget!("newer")
+      expect(beat!.executed.transform_values { |c| c["succeeded"] }).to eq("frontier" => 1)   # the share is long used up
+    end
+  end
+
   context "with readings handed to the job queue" do
     include ActiveJob::TestHelper
 
@@ -211,6 +251,17 @@ RSpec.describe "The sweep's monthly share" do
       beat = enqueue!
       records.first(2).each { |r| visit!(r, at: Time.current, reason: "sweep", total: 0).update!(heartbeat: beat, status: "running", tokens: {}) }
       expect(swept(plan)).to be_empty
+    end
+
+    it "counts a reading queued before the turn of the month in the month it runs in, and only there" do
+      travel_to(Time.utc(2027, 1, 31, 23, 50))
+      records = stale!(6)
+      share!(200)
+      beat = enqueue!
+      travel_to(Time.utc(2027, 2, 1, 0, 10))
+      expect(swept(plan)).to be_empty                      # two wait, and will run in February
+      records.first(2).each { |r| visit!(r, at: Time.current, reason: "sweep", total: 100).update!(heartbeat: beat) }
+      expect(swept(plan)).to be_empty                      # they ran in February: its share is used
     end
 
     it "gives the share back for a reading that hasn't run within a day: its job is taken for lost" do

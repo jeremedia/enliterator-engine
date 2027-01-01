@@ -185,6 +185,15 @@ module Enliterator
       self
     end
 
+    # The sweep's monthly share in tokens; nil = no limit.
+    def self.sweep_share = Enliterator.configuration.heartbeat_sweep_monthly_tokens&.to_i&.clamp(0..)
+
+    # What this month's (UTC) sweeps have really used: every tier's visit, failed or not.
+    def self.sweep_tokens_this_month
+      Enliterator::Visit.where(reason: "sweep").where("started_at >= ?", Time.now.utc.beginning_of_month)
+                        .sum(Arel.sql("COALESCE((tokens->>'total')::bigint, 0)")).to_i
+    end
+
     def self.config_snapshot
       c = Enliterator.configuration
       snap = {
@@ -408,6 +417,16 @@ module Enliterator
           left = plan.items.size - i
           run_warnings << "budget reached on actuals after #{i} item(s) — #{left} left for the next cycle"
           log("budget reached: #{actual_tokens_spent}/#{budget_tokens} tokens after #{i} item(s); #{left} deferred")
+          break
+        end
+
+        # The plan's estimates can be too low: what was really used decides. Sweeps
+        # come last in a plan, so nothing else is left behind them.
+        if mode == "sync" && item.reason == "sweep" && (share = self.class.sweep_share) &&
+           (used = self.class.sweep_tokens_this_month) >= share
+          run_warnings << "#{Planner::SWEEP_SHARE_NOTE} used up during the cycle (#{used} of #{share} tokens) — " \
+                          "#{plan.items.size - i} planned reading(s) left for the next month"
+          log(run_warnings.last)
           break
         end
 

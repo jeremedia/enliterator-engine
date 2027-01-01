@@ -536,8 +536,8 @@ module Enliterator
       def collect_sweep(remaining)
         items  = []
         cutoff = Time.current - @config.stale_after
-        share  = @config.heartbeat_sweep_monthly_tokens&.to_i&.clamp(0..)
-        used   = share ? sweep_tokens_this_month : 0
+        share  = Enliterator::Heartbeat.sweep_share
+        used   = share ? Enliterator::Heartbeat.sweep_tokens_this_month : 0
         queued = share ? sweeps_in_queue : []
         left   = share - used - queued.sum { |facet, n| n * est_for(facet) } if share
         capped = share && left < remaining
@@ -571,18 +571,12 @@ module Enliterator
         items
       end
 
-      # What this month's sweeps have really used: every tier's visit, failed or not.
-      def sweep_tokens_this_month
-        Enliterator::Visit.where(reason: "sweep").where("started_at >= ?", Time.now.utc.beginning_of_month)
-                          .sum(Arel.sql("COALESCE((tokens->>'total')::bigint, 0)")).to_i
-      end
-
       # [facet, count] of sweeps that earlier cycles handed to the job queue and that
       # haven't run: their tokens aren't on any visit yet, and a cycle that left them
-      # out would plan the same share again.
+      # out would plan the same share again. One queued before the turn of the month
+      # counts in the new month, where it will run.
       def sweeps_in_queue
-        since = [ SWEEP_QUEUE_WAIT.ago, Time.now.utc.beginning_of_month ].max
-        Enliterator::Heartbeat.where(mode: "enqueue").where("started_at >= ?", since).flat_map do |beat|
+        Enliterator::Heartbeat.where(mode: "enqueue").where("started_at >= ?", SWEEP_QUEUE_WAIT.ago).flat_map do |beat|
           next [] unless beat.executed.to_h.dig("sweep", "enqueued").to_i.positive?
 
           ran = beat.visits.where(reason: "sweep").where.not(status: "running")

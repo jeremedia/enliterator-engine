@@ -134,7 +134,8 @@ module Enliterator
     # or not) may use in one calendar month, UTC. nil (default) = no limit beyond
     # the cycle's budget; 0 = no sweep. New and changed text is never held back by
     # it. When it is used up the plan says so, and the readings wait for the next
-    # month. Planned on estimates, so one cycle can go a little over.
+    # month. A cycle stops at it on the tokens really used; readings in the job queue
+    # count by estimate until they have run (see the README for what can go over).
     attr_accessor :heartbeat_sweep_monthly_tokens
 
     # How many context-mates must have been tended since a record's last visit
