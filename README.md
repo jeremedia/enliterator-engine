@@ -1142,7 +1142,10 @@ Available as open source under the terms of the
 A spent budget (the proxy's `422 BudgetExceededError`) opens a circuit at the adapter
 seam: calls are refused locally for `GatewayBudget::PROBE_INTERVAL` (6 h, a `Rails.cache`
 marker, so use a shared store such as solid_cache), then one call goes out as the probe.
-`config.on_gateway_blocked = ->(message) { ... }` is told once per burst. After the budget
+`config.on_gateway_blocked = ->(message) { ... }` is told at the first refusal and at each refused
+probe. `config.on_gateway_recovered = ->(message) { ... }` is told once, when a call succeeds again.
+If your alerts are kept one per condition, close the alert there, or note on it that it can be closed.
+Left open, it may only be bumped the next time, and nobody hears of it. This second message needs a shared store. After the budget
 is raised or has reset, close the circuit by hand: `bin/rails enliterator:gateway_budget:clear`
 (or `FORCE=1 bin/rails enliterator:heartbeat`, whose forced beat is the probe).
 Without a shared store the visits are the circuit: only refusals by the gateway itself count, and

@@ -63,6 +63,9 @@ module Enliterator
     # store gets only the visit-based half (below).
     MARK_KEY     = "enliterator:gateway_budget:refused"
     ANNOUNCE_KEY = "enliterator:gateway_budget:announced"
+    # When the standing refusal began. Unlike the marker it doesn't lapse with the
+    # probe, and clear! leaves it: only a call that succeeds ends it.
+    SINCE_KEY    = "enliterator:gateway_budget:since"
 
     # Raised locally, before any network call, while the circuit is open. Its
     # message carries "BudgetExceededError" so `exhausted?` sees it as the same
@@ -128,11 +131,30 @@ module Enliterator
       return false unless exhausted?(error)
       return true if error.is_a?(Blocked)   # our own local refusal must not extend the marker or re-announce
       cache&.write(MARK_KEY, Time.current.iso8601, expires_in: PROBE_INTERVAL)
+      cache&.write(SINCE_KEY, Time.current.iso8601, unless_exist: true)
       announce!(error)
       true
     rescue StandardError => e
       Enliterator.logger&.error("[enliterator] note_refusal! failed: #{e.class}: #{Enliterator.log_message(e)}")
       false
+    end
+
+    # A call has succeeded: if a refusal stood, it is over. Said once (the process that
+    # deletes the key says it). While the marker is set nothing is sent, so a success
+    # then belongs to a call that was already under way and proves nothing.
+    # Without a usable cache nobody knows that a refusal stood, and nothing is said.
+    def note_success!
+      since = cache&.read(SINCE_KEY)
+      return if since.nil? || marked? || !cache.delete(SINCE_KEY)
+
+      began = Time.iso8601(since.to_s)
+      days  = ((Time.current - began) / 1.day).round(1)
+      message = "[enliterator] gateway budget works again — calls succeed, the first refusal was " \
+                "#{days} days ago (#{began.utc.strftime('%Y-%m-%d %H:%MZ')})"
+      Enliterator.logger&.warn(message)
+      Enliterator.configuration.on_gateway_recovered&.call(message)
+    rescue StandardError => e
+      Enliterator.logger&.error("[enliterator] on_gateway_recovered failed: #{e.class}: #{Enliterator.log_message(e)}")
     end
 
     def announce!(error)
@@ -173,11 +195,13 @@ module Enliterator
                   "litellm.BudgetExceededError: gateway budget exhausted (circuit open, #{Enliterator::GatewayBudget::NOT_SENT}; #{Enliterator::GatewayBudget.when_clause}; clear: rake enliterator:gateway_budget:clear)"
           end
           begin
-            @target.public_send(m, *args, **kw, &blk)
+            answer = @target.public_send(m, *args, **kw, &blk)
           rescue StandardError => e
             Enliterator::GatewayBudget.note_refusal!(e)
             raise
           end
+          Enliterator::GatewayBudget.note_success!
+          answer
         end
       end
     end

@@ -5,6 +5,8 @@ require "rake"
 
 # v0.90.2 — a spent gateway budget is a BLOCK on the key, not a fault in a record.
 RSpec.describe Enliterator::GatewayBudget do
+  include ActiveSupport::Testing::TimeHelpers
+
   let(:ctx)    { Enliterator::Context.create!(key: "b", name: "B") }
   let(:budget) { 'litellm.BudgetExceededError: Budget has been exceeded! Current cost: 151.76, Max budget: 150.0' }
 
@@ -264,6 +266,94 @@ RSpec.describe Enliterator::GatewayBudget do
       g = described_class.guard(FakeClient.new(RuntimeError.new("boom")))
       expect { g.chat.completions.create }.to raise_error("boom")
       expect(described_class.blocked?).to be false
+    end
+  end
+
+  describe "when calls work again" do
+    let(:calls) { [] }
+    before { with_cache!; Enliterator.configuration.on_gateway_recovered = ->(m) { calls << m } }
+    after  { Enliterator.configuration.on_gateway_recovered = nil }
+
+    def refuse!  = described_class.note_refusal!(RuntimeError.new(budget))
+    def lapse!   = store.delete(described_class::MARK_KEY)
+    def succeed! = described_class.guard(FakeClient.new).chat.completions.create(model: "m")
+
+    it "tells the host once, at the first call that succeeds, and how long it lasted" do
+      travel_to(Time.utc(2027, 1, 1)) { refuse! }
+      travel_to(Time.utc(2027, 1, 3, 12)) do
+        lapse!
+        3.times { succeed! }
+      end
+      expect(calls).to eq([ "[enliterator] gateway budget works again — calls succeed, the first refusal was 2.5 days ago (2027-01-01 00:00Z)" ])
+    end
+
+    it "counts from the first refusal, however many probes were refused after it" do
+      travel_to(Time.utc(2027, 1, 1)) { refuse! }
+      travel_to(Time.utc(2027, 1, 2)) { lapse!; refuse! }
+      travel_to(Time.utc(2027, 1, 2, 12)) { lapse!; succeed! }
+      expect(calls.first).to include("1.5 days ago (2027-01-01 00:00Z)")
+    end
+
+    it "says nothing when there was no refusal" do
+      succeed!
+      expect(calls).to be_empty
+    end
+
+    it "says nothing for a call that was under way when the budget ran out" do
+      refuse!
+      client = described_class.guard(FakeClient.new)
+      allow(described_class).to receive(:blocked?).and_return(false)   # it was let through before the refusal
+      client.chat.completions.create(model: "m")
+      expect(calls).to be_empty
+      allow(described_class).to receive(:blocked?).and_call_original
+      lapse!
+      succeed!
+      expect(calls.size).to eq(1)
+    end
+
+    it "still says it after the circuit was closed by hand, when a call has really succeeded" do
+      refuse!
+      described_class.clear!
+      expect(calls).to be_empty
+      succeed!
+      expect(calls.size).to eq(1)
+    end
+
+    it "says nothing when the probe fails for another reason" do
+      refuse!
+      lapse!
+      expect { described_class.guard(FakeClient.new(RuntimeError.new("boom"))).chat.completions.create }.to raise_error("boom")
+      expect(calls).to be_empty
+    end
+
+    it "says it again after the next time" do
+      2.times { refuse!; lapse!; succeed! }
+      expect(calls.size).to eq(2)
+    end
+
+    it "never breaks the call that succeeded: not by a failing hook, not by a failing cache" do
+      refuse!
+      lapse!
+      Enliterator.configuration.on_gateway_recovered = ->(_) { raise "slack down" }
+      expect(succeed!).to eq(:ok)
+      refuse!
+      lapse!
+      allow(store).to receive(:read).and_raise("cache down")
+      expect(succeed!).to eq(:ok)
+    end
+
+    it "is said in the log, where there is no hook too" do
+      lines = []
+      logger = Logger.new(IO::NULL)
+      allow(logger).to receive(:warn) { |line| lines << line }
+      Enliterator.configuration.logger = logger
+      Enliterator.configuration.on_gateway_recovered = nil
+      refuse!
+      lapse!
+      succeed!
+      expect(lines).to contain_exactly(a_string_including("gateway budget works again"))
+    ensure
+      Enliterator.configuration.logger = nil
     end
   end
 

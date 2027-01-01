@@ -114,10 +114,16 @@ module Enliterator
     # from the ledger's by_tier + Spend's price_map).
     attr_accessor :heartbeat_budget_tokens
 
-    # v0.90.2: optional callable, fired ONCE when the gateway key's budget first
-    # refuses a call (see Enliterator::GatewayBudget). Receives a message String.
-    # The host decides where it goes (Slack, a ticket, a log line). nil = log only.
+    # v0.90.2: optional callable, told when the gateway refuses a call because the
+    # key's budget is spent, and again at each refused probe (every 6 hours), so that
+    # a lost alert is retried (see Enliterator::GatewayBudget). Receives a message
+    # String. The host decides where it goes (Slack, a ticket, a log line). nil = log only.
     attr_accessor :on_gateway_blocked
+
+    # Optional callable, told once when calls succeed again after such a refusal. A
+    # host that keeps one alert per condition closes it here, or notes that it can be
+    # closed: if it stays open, the next time may reach nobody. nil = log only.
+    attr_accessor :on_gateway_recovered
 
     # The fraction of the budget reserved for CHANGE-TRIGGERED re-tends
     # (source-change → neighborhood → vocabulary, in that order). Unused change
